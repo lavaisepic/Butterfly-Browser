@@ -1,0 +1,53 @@
+/* Rusty's design language. Every view (toolbar, menu, pages, settings, new tab) starts from this.
+   Surfaces: frame (tab strip) < base (toolbar and pages) < card (grouped content). Fields are inset.
+   Corners: --r for anything you click or type in, --r-lg for anything that holds those.
+   Heights: --h for controls, --h-lg for a page's main search field. */
+:root {
+  color-scheme:light dark;
+  --frame:light-dark(#dde3ec,#040507); --base:light-dark(#f6f8fb,#0d0f14); --card:light-dark(#fff,#161a22); --field:light-dark(#fff,#08090d);
+  --ink:light-dark(#19202b,#e6ebf3); --muted:light-dark(#596373,#9ca6b6); --line:light-dark(#19202b1f,#ffffff17); --hover:light-dark(#19202b0f,#ffffff12);
+  --accent:#3a76e0; --tint:color-mix(in srgb,var(--accent) 20%,transparent);
+  --r:8px; --r-lg:12px; --h:32px; --h-lg:40px; --shadow:0 8px 18px #0000003c,0 2px 5px #00000022;
+}
+*, *::before, *::after { box-sizing:border-box; }
+body { margin:0; font:13px/1.4 Figtree,"Segoe UI",system-ui,sans-serif; color:var(--ink); background:var(--base); scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+:where(button,input,select,textarea) { margin:0; font:inherit; color:inherit; }
+:where(h1,h2,h3) { font-weight:600; }
+:where(h1) { font-size:22px; }
+:where(h2) { font-size:15px; }
+:where(h3) { font-size:12px; color:var(--muted); }
+:where(b) { font-weight:500; }
+:where(small) { font-size:12px; color:var(--muted); }
+
+:where(button,.btn) { display:inline-flex; align-items:center; justify-content:center; gap:8px; height:var(--h); min-width:var(--h); padding:0 8px; border:1px solid transparent; border-radius:var(--r); background:none; cursor:pointer; }
+:where(button,.btn):where(:hover) { background:var(--hover); }
+.btn { padding:0 14px; border-color:var(--line); background:var(--card); font-weight:500; white-space:nowrap; text-decoration:none; color:inherit; }
+.btn:hover { background:color-mix(in srgb,var(--ink) 7%,var(--card)); }
+.btn.primary { border-color:var(--accent); background:var(--accent); color:#fff; }
+.btn.primary:hover { filter:brightness(1.1); }
+button:disabled { opacity:.35; cursor:default; }
+
+:where(input:not([type=checkbox],[type=color]),select,textarea) { height:var(--h); padding:0 10px; border:1px solid var(--line); border-radius:var(--r); background-color:var(--field); }
+:where(textarea) { padding:8px 10px; }
+input:not([type=checkbox],[type=color]):focus, select:focus-visible, textarea:focus { outline:0; border-color:var(--accent); box-shadow:0 0 0 3px var(--tint); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:-1px; }
+select { appearance:none; padding-right:28px; cursor:pointer; background-repeat:no-repeat; background-position:right 8px center; background-size:14px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23808a9a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); }
+option { background:var(--card); color:var(--ink); }
+input[type=color] { width:48px; height:var(--h); padding:3px; border:1px solid var(--line); border-radius:var(--r); background:var(--field); cursor:pointer; }
+input[type=color]::-webkit-color-swatch-wrapper { padding:0; }
+input[type=color]::-webkit-color-swatch { border:0; border-radius:5px; }
+progress { appearance:none; width:100%; height:4px; border:0; border-radius:2px; overflow:hidden; background:var(--line); }
+progress::-webkit-progress-bar { background:var(--line); }
+progress::-webkit-progress-value { background:var(--accent); }
+
+svg { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+
+svg.solid { fill:currentColor; stroke:none; fill-rule:evenodd; }
+
+.card { border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); }
+.card > * + * { border-top:1px solid var(--line); }
+
+[hidden] { display:none !important; }
+.calm * { animation:none !important; transition:none !important; }
+@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }

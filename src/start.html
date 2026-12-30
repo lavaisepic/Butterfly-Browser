@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>New tab</title>
+<style>
+  /*THEME*/
+  /*FONT*/
+  body { min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:24px; }
+  h1 { margin:0; font-size:48px; letter-spacing:-1.5px; color:var(--accent); }
+  form { width:min(560px,85vw); }
+  input { width:100%; height:var(--h-lg); padding:0 14px; }
+  nav { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
+  #clock { font-size:22px; font-weight:500; color:var(--muted); }
+</style>
+<div id="clock" hidden></div>
+<h1>rusty</h1>
+<form><input name="q" placeholder="Search the web" autofocus autocomplete="off"></form>
+<nav>
+  <a class="btn" href="https://en.wikipedia.org">Wikipedia</a>
+  <a class="btn" href="https://github.com">GitHub</a>
+  <a class="btn" href="https://doc.rust-lang.org/book/">Rust book</a>
+</nav>
+<script>
+  const o = __OPTIONS__;
+  document.querySelector('form').onsubmit = e => {
+    e.preventDefault();
+    const q = e.target.q.value.trim();
+    if (q) location.href = o.engine.replace('%s', () => encodeURIComponent(q));
+  };
+  document.querySelector('nav').hidden = !o.links;
+  if (o.clock) {
+    const clock = document.getElementById('clock');
+    const tick = () => { clock.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+    clock.hidden = false; tick(); setInterval(tick, 10000);
+  }
+</script>

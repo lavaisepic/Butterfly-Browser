@@ -1,0 +1,1991 @@
+// No extra console window in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod passwords;
+mod store;
+#[cfg(windows)]
+mod win;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use serde_json::Value;
+use wry::{dpi, PageLoadEvent, Rect, WebView, WebViewBuilder};
+
+const START: &str = include_str!("start.html");
+const BAR: f64 = 84.0;
+static BOOKBAR: AtomicBool = AtomicBool::new(false);
+/// Toolbar height, with or without the bookmarks bar.
+fn bar() -> f64 {
+    if BOOKBAR.load(Ordering::Relaxed) { BAR + 32.0 } else { BAR }
+}
+/// Width of the menu window: the menu plus room for a submenu on its left.
+const MENU: f64 = 632.0;
+const FONT: &str = include_str!("font.css");
+/// Colours, corners and controls shared by every view of our own.
+const THEME: &str = include_str!("theme.css");
+/// The settings tab is our own UI, so it must never load a web page.
+/// Only these exact addresses get the trusted view.
+fn internal(url: &str) -> Option<&'static str> {
+    ["settings", "history", "downloads"].into_iter().find(|p| url.strip_prefix("rusty:") == Some(p))
+}
+
+/// Painted before our UI loads, so opening it doesn't flash white.
+fn backdrop(window: &Window, cfg: &Value) -> (u8, u8, u8, u8) {
+    let theme = text(cfg, "theme", "");
+    if theme == "dark" || (theme != "light" && window.theme() == tao::window::Theme::Dark) {
+        (13, 15, 20, 255)
+    } else {
+        (246, 248, 251, 255)
+    }
+}
+#[cfg(windows)]
+use wry::{MemoryUsageLevel, WebViewExtWindows};
+/// Shortcuts. Web pages can reach this channel too, so it only ever accepts these few keys.
+const KEYS: &str = "addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(e.isTrusted&&e.ctrlKey&&!e.altKey&&(['t','w','l','tab','h','j','d'].includes(k)||(k==='delete'&&e.shiftKey))){e.preventDefault();window.ipc.postMessage('key:'+(k==='tab'&&e.shiftKey?'prev':k))}},true)";
+/// Engine switches built from the settings. They only change on restart.
+fn engine_args(cfg: &Value) -> String {
+    let mut args = vec!["--disable-background-networking", "--disable-background-media-suspend"];
+    if text(cfg, "ads", "on") == "on" {
+        args.push(concat!(
+            "--host-resolver-rules=\"MAP *.doubleclick.net ~NOTFOUND, MAP *.googlesyndication.com ~NOTFOUND, ",
+            "MAP *.googleadservices.com ~NOTFOUND, MAP *.google-analytics.com ~NOTFOUND, ",
+            "MAP *.adnxs.com ~NOTFOUND, MAP *.taboola.com ~NOTFOUND, MAP *.outbrain.com ~NOTFOUND, ",
+            "MAP *.scorecardresearch.com ~NOTFOUND, MAP *.amazon-adsystem.com ~NOTFOUND, MAP *.adsrvr.org ~NOTFOUND, MAP *.criteo.com ~NOTFOUND, MAP *.pubmatic.com ~NOTFOUND, MAP *.rubiconproject.com ~NOTFOUND, MAP *.openx.net ~NOTFOUND, MAP *.moatads.com ~NOTFOUND\""
+        ));
+    }
+    if text(cfg, "gpu", "on") == "off" {
+        args.push("--disable-gpu");
+    }
+    if text(cfg, "smooth", "on") == "off" {
+        args.push("--disable-smooth-scrolling");
+    }
+    if text(cfg, "forcedark", "off") == "on" {
+        args.push("--enable-features=WebContentsForceDark");
+    }
+    if text(cfg, "saver", "on") == "on" {
+        args.extend([
+            "--renderer-process-limit=2",
+            "--process-per-site",
+        ]);
+    }
+    // This replaces wry's own list, so its three entries are repeated.
+    let mut off = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackgroundVideoPauseOptimization".to_string();
+    if text(cfg, "saver", "on") == "on" {
+        // Video sites buffer up to 150 MB of picture and 12 MB of sound by default.
+        args.extend(["--mse-video-buffer-size-limit-mb=30", "--mse-audio-buffer-size-limit-mb=4"]);
+        // Don't keep the previous page alive just to make Back instant.
+        off.push_str(",BackForwardCache");
+    }
+    // Off unless asked: sites then share processes, which protects them less from each other.
+    if text(cfg, "fewer", "off") == "on" {
+        args.push("--disable-site-isolation-trials");
+        off.push_str(",IsolateOrigins,site-per-process");
+    }
+    format!("{} {off}", args.join(" "))
+}
+
+/// Every Rusty process shares one engine, so all must start it with the same switches.
+/// While one is open, later ones copy what it used.
+fn engine_state(cfg: &Value) -> String {
+    let file = session_path().map(|p| p.with_file_name("rusty-engine.txt"));
+    #[cfg(windows)]
+    if win::already_running() {
+        if let Some(used) = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
+            return used;
+        }
+    }
+    let args = engine_args(cfg);
+    if let Some(f) = file {
+        if let Err(e) = std::fs::write(f, &args) {
+            eprintln!("could not save engine settings: {e}");
+        }
+    }
+    args
+}
+
+/// A background tab is only this: no web page is kept in memory for it.
+struct Tab {
+    id: u32,
+    url: String, // empty means the start page
+    title: String,
+    group: u8, // 0 means none; not saved between runs
+}
+
+impl Tab {
+    fn new(id: u32, url: &str) -> Self {
+        Tab { id, url: url.to_string(), title: "New tab".to_string(), group: 0 }
+    }
+}
+
+enum Msg {
+    Command(String),
+    Url(u32, String),
+    Title(u32, String),
+    Open(String),
+    Key(String),
+    /// A finished file: what the Downloads page keeps about it.
+    Done(Value),
+    VideoFull(bool),
+    /// (id, file name, bytes so far, total bytes, 0 running / 1 done / 2 failed)
+    Progress(usize, String, i64, i64, u8),
+    /// A login field on this origin got focus.
+    Ask(String),
+    ExtPicked(std::path::PathBuf),
+    ExtLoaded(String, std::path::PathBuf),
+    /// (id, name, enabled)
+    Extensions(Vec<(String, String, bool)>),
+    ExtState(String, bool),
+    ExtRemoved(String),
+    Notice(String),
+    /// (origin, username, password) typed into a page
+    Login(String, String, String),
+    Import(std::path::PathBuf),
+    Folder(std::path::PathBuf),
+    /// (address, title, icon addresses as JSON)
+    Install(String, String, String),
+}
+
+fn session_path() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?;
+    Some(std::path::PathBuf::from(dir).join("rusty-browser-session.txt"))
+}
+
+/// First line is the active tab, then one "url<TAB>title" line per tab.
+fn encode(tabs: &[Tab], active: usize) -> String {
+    let mut out = format!("{active}\n");
+    for t in tabs {
+        let title = t.title.replace(char::is_control, " ");
+        out.push_str(&format!("{}\t{title}\n", t.url));
+    }
+    out
+}
+
+fn decode(text: &str) -> (Vec<Tab>, usize) {
+    let mut lines = text.lines();
+    let active: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+    let mut tabs: Vec<Tab> = lines
+        .filter_map(|l| l.split_once('\t'))
+        .enumerate()
+        .map(|(i, (url, title))| Tab { id: i as u32, url: url.into(), title: title.into(), group: 0 })
+        .collect();
+    if tabs.is_empty() {
+        tabs.push(Tab::new(0, ""));
+    }
+    let active = active.min(tabs.len() - 1);
+    (tabs, active)
+}
+
+fn save(tabs: &[Tab], active: usize) {
+    if extra() {
+        return;
+    }
+    if let Some(path) = session_path() {
+        // Write then rename, so a crash can't leave half a file.
+        let tmp = path.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, encode(tabs, active)).and_then(|_| std::fs::rename(&tmp, &path)) {
+            eprintln!("could not save session: {e}");
+        }
+    }
+}
+
+/// Turn whatever was typed into the address bar into a URL.
+fn to_url(input: &str, search: &str) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if ["http://", "https://", "file://", "about:"].iter().any(|p| lower.starts_with(p)) {
+        return Some(s.to_string());
+    }
+    if !s.contains(char::is_whitespace) {
+        let host = s.split(['/', '?', '#']).next().unwrap_or(s);
+        let name = host.split(':').next().unwrap_or(host);
+        // Local servers and routers rarely have HTTPS.
+        let local = name.eq_ignore_ascii_case("localhost")
+            || name.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_private());
+        if local {
+            return Some(format!("http://{s}"));
+        }
+        if s.contains('.') {
+            return Some(format!("https://{s}"));
+        }
+    }
+    let query: String = s
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    if search.contains("%s") {
+        return Some(search.replacen("%s", &query, 1));
+    }
+    Some(format!("{search}{query}"))
+}
+
+/// Areas for the toolbar and the page.
+fn layout(window: &Window) -> (Rect, Rect) {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let rect = |y: f64, h: f64| Rect {
+        position: dpi::LogicalPosition::new(0.0, y).into(),
+        size: dpi::LogicalSize::new(size.width, h).into(),
+    };
+    (rect(0.0, bar()), rect(bar(), (size.height - bar()).max(0.0)))
+}
+
+/// Covers a loading page until its structure is ready. No innerHTML or <style>: some sites forbid them.
+const LOADER: &str = r#"((bg,fg)=>{if(top!==self||!location.protocol.startsWith('http'))return;
+const make=()=>document.createElement('div'),cover=make(),box=make(),ring=make();
+cover.style.cssText='position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;pointer-events:none;background:'+bg;
+box.style.cssText='padding:22px;border-radius:12px;background:rgba(128,128,128,.18)';
+ring.style.cssText='width:34px;height:34px;border-radius:50%;border:4px solid rgba(128,128,128,.35);border-top-color:'+fg;
+box.append(ring);cover.append(box);
+const add=()=>{document.documentElement.append(cover);ring.animate([{transform:'rotate(0deg)'},{transform:'rotate(360deg)'}],{duration:800,iterations:Infinity})};
+const done=()=>cover.remove();
+if(document.documentElement)add();else new MutationObserver((_,o)=>{if(document.documentElement){o.disconnect();add()}}).observe(document,{childList:true});
+addEventListener('DOMContentLoaded',done);setTimeout(done,8000)})"#;
+
+const ADS: &str = r#"if(/(^|\.)youtube\.com$/.test(location.hostname)){
+const prune=o=>{if(o&&typeof o==='object')for(const k of ['adPlacements','playerAds','adSlots']){delete o[k];if(o.playerResponse)delete o.playerResponse[k]}return o};
+const parse=JSON.parse;JSON.parse=function(){return prune(parse.apply(this,arguments))};
+const json=Response.prototype.json;Response.prototype.json=function(){return json.apply(this,arguments).then(prune)};
+let first;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:()=>first,set:v=>{first=prune(v)}})}
+addEventListener('DOMContentLoaded',()=>{const s=new CSSStyleSheet();s.replaceSync('.adsbygoogle,[id^="google_ads_"],ytd-ad-slot-renderer,#masthead-ad{display:none!important}');document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];
+if(/(^|\.)youtube\.com$/.test(location.hostname))setInterval(()=>{const v=document.querySelector('.ad-showing video');if(v&&isFinite(v.duration))v.currentTime=v.duration;document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern')?.click()},100)});"#;
+
+/// Load a tab into a new page view. Web content gets no access to Rust.
+fn build_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
+    let theme = text(cfg, "theme", "");
+    let dark = theme == "dark" || (theme != "light" && window.theme() == tao::window::Theme::Dark);
+    let id = tab.id;
+    let load = proxy.clone();
+    let title = proxy.clone();
+    let popup = proxy.clone();
+    let keys = proxy.clone();
+    let builder = WebViewBuilder::new();
+    let builder = if tab.url.is_empty() {
+        let accent = format!("--accent:{}", text(cfg, "accent", "#3a76e0"));
+        let page = START
+            .replace("/*THEME*/", THEME)
+            .replace("/*FONT*/", FONT)
+            .replace("__OPTIONS__", &serde_json::json!({
+                "engine": engine(cfg),
+                "clock": text(cfg, "clock", "off") == "on",
+                "links": text(cfg, "links", "on") == "on",
+            }).to_string().replace('<', "\\u003c"))
+            .replace("</style>", &format!(":root{{{accent}!important;color-scheme:{}!important}}</style>", text(cfg, "theme", "light dark")));
+        builder.with_html(page)
+    } else {
+        builder.with_url(tab.url.as_str())
+    };
+    let mut setup = String::new();
+    if !private() && text(cfg, "savepw", "on") == "on" {
+        setup.push_str(passwords::CAPTURE);
+        setup.push(';');
+    }
+    if text(cfg, "spell", "on") == "off" {
+        setup.push_str("addEventListener('DOMContentLoaded',()=>document.documentElement.spellcheck=false);");
+    }
+    if text(cfg, "focus", "off") == "on" {
+        setup.push_str("addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent=':focus{outline:3px solid #ff9800 !important}';document.documentElement.append(s)});");
+    }
+    let (r, g, b, _) = backdrop(window, cfg);
+    if text(cfg, "ads", "on") == "on" {
+        setup.push_str(ADS);
+    }
+    if text(cfg, "spinner", "on") == "on" {
+        setup.push_str(LOADER);
+        setup.push_str(&format!("('rgb({r},{g},{b})',{});", serde_json::json!(text(cfg, "accent", "#3a76e0"))));
+    }
+    let builder = builder
+        .with_initialization_script(&setup)
+        .with_bounds(layout(window).1)
+        .with_incognito(private())
+        .extensions()
+        .with_background_color(if dark { (13, 15, 20, 255) } else { (246, 248, 251, 255) })
+        .with_initialization_script(KEYS)
+        .with_initialization_script(AWAY)
+        .with_ipc_handler(move |req| {
+            if let Some(k) = req.body().strip_prefix("key:") {
+                let _ = keys.send_event(Msg::Key(k.to_string()));
+            } else if req.body() == "pwask" {
+                if let Some(site) = passwords::origin(&req.uri().to_string()) {
+                    let _ = keys.send_event(Msg::Ask(site));
+                }
+            } else if let Some(data) = req.body().strip_prefix("pw:").filter(|d| d.len() < 4000) {
+                // The site is taken from the sender's address, never from what the page says.
+                let site = passwords::origin(&req.uri().to_string());
+                if let (Some(site), Ok((user, pass))) = (site, serde_json::from_str::<(String, String)>(data)) {
+                    let _ = keys.send_event(Msg::Login(site, user, pass));
+                }
+            }
+        })
+        .with_on_page_load_handler(move |_: PageLoadEvent, url| {
+            let _ = load.send_event(Msg::Url(id, url));
+        })
+        .with_document_title_changed_handler(move |t| {
+            let _ = title.send_event(Msg::Title(id, t));
+        })
+        .with_new_window_req_handler(move |url| {
+            if text(&load_cfg(), "popups", "tabs") != "block" {
+                let _ = popup.send_event(Msg::Open(url));
+            }
+            false
+        });
+    #[cfg(not(windows))]
+    let builder = {
+        let done = proxy.clone();
+        builder.with_download_completed_handler(move |_, path, ok| {
+            if let (true, Some(p)) = (ok, path) {
+                let _ = done.send_event(Msg::Done(p.display().to_string().into()));
+            }
+        })
+    };
+    builder.build_as_child(window)
+}
+
+fn text<'a>(cfg: &'a Value, key: &str, default: &'a str) -> &'a str {
+    cfg[key].as_str().unwrap_or(default)
+}
+
+fn engine(cfg: &Value) -> &str {
+    let ddg = "https://html.duckduckgo.com/html/?q=%s";
+    match text(cfg, "search", "") {
+        "google" => "https://www.google.com/search?q=%s",
+        "bing" => "https://www.bing.com/search?q=%s",
+        "brave" => "https://search.brave.com/search?q=%s",
+        "startpage" => "https://www.startpage.com/sp/search?query=%s",
+        "ecosia" => "https://www.ecosia.org/search?q=%s",
+        "yahoo" => "https://search.yahoo.com/search?p=%s",
+        "custom" => Some(text(cfg, "searchurl", "")).filter(|u| is_web(u)).unwrap_or(ddg),
+        _ => ddg,
+    }
+}
+
+fn settings_path() -> Option<std::path::PathBuf> {
+    session_path().map(|p| p.with_file_name("rusty-browser-settings.json"))
+}
+
+fn load_cfg() -> Value {
+    settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn store(cfg: &Value) {
+    if let Some(p) = settings_path() {
+        if let Err(e) = std::fs::write(p, cfg.to_string()) {
+            eprintln!("could not save settings: {e}");
+        }
+    }
+}
+
+fn private() -> bool {
+    std::env::args().any(|a| a == "--private")
+}
+
+/// Extra windows don't touch the saved session.
+fn extra() -> bool {
+    std::env::args().len() > 1
+}
+
+/// Clicking or pressing Escape in a page closes the menu.
+const AWAY: &str = "addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='F11'){e.preventDefault();window.ipc.postMessage('key:full')}},true);addEventListener('mousedown',e=>{if(e.isTrusted)window.ipc.postMessage('key:away')},true);addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='Escape')window.ipc.postMessage('key:away')},true)";
+
+/// Our own UI (tab bar or menu): the only views allowed to send commands to Rust.
+fn chrome(window: &Window, proxy: &EventLoopProxy<Msg>, bounds: Rect, setup: &str, bg: (u8, u8, u8, u8)) -> wry::Result<WebView> {
+    ui(proxy, setup, include_str!("toolbar.html")).with_background_color(bg).with_bounds(bounds).build_as_child(window)
+}
+
+fn ui(proxy: &EventLoopProxy<Msg>, setup: &str, html: &str) -> WebViewBuilder<'static> {
+    let commands = proxy.clone();
+    WebViewBuilder::new()
+        .with_html(html.replace("/*THEME*/", THEME).replace("/*FONT*/", FONT))
+        // These views may send commands, so no web address may ever load in them.
+        .with_navigation_handler(|url| !["http:", "https:", "file:", "ftp:"].iter().any(|p| url.starts_with(p)))
+        .with_incognito(private())
+        .extensions()
+        .with_initialization_script(KEYS)
+        .with_initialization_script(setup)
+        .with_ipc_handler(move |req| {
+            let body = req.body();
+            let _ = commands.send_event(match body.strip_prefix("key:") {
+                Some(k) => Msg::Key(k.to_string()),
+                None => Msg::Command(body.clone()),
+            });
+        })
+}
+
+/// The menu gets its own see-through window, so it can have round corners and a shadow.
+fn menu_window(window: &Window, target: &tao::event_loop::EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>) -> Result<(WebView, Window), String> {
+    let builder = WindowBuilder::new().with_decorations(false).with_transparent(true).with_resizable(false).with_visible(false);
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+        builder.with_owner_window(window.hwnd() as _).with_skip_taskbar(true).with_undecorated_shadow(false)
+    };
+    let pop = builder.build(target).map_err(|e| e.to_string())?;
+    place(window, &pop);
+    let view = ui(proxy, "window.POPUP=true", include_str!("toolbar.html")).with_transparent(true).build(&pop).map_err(|e| e.to_string())?;
+    Ok((view, pop))
+}
+
+/// Keeps the menu under the three dots.
+fn place(window: &Window, pop: &Window) {
+    let scale = window.scale_factor();
+    let size = window.inner_size().to_logical::<f64>(scale);
+    pop.set_inner_size(LogicalSize::new(MENU, (size.height - BAR).clamp(200.0, 700.0)));
+    if let Ok(at) = window.inner_position() {
+        pop.set_outer_position(dpi::PhysicalPosition::new(at.x + ((size.width - MENU) * scale) as i32, at.y + ((BAR - 8.0) * scale) as i32));
+    }
+}
+
+/// Shows a downloaded file in its folder. It is never run from here.
+fn reveal(file: &str) {
+    #[cfg(windows)]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{file}\"")).spawn()
+    };
+    #[cfg(not(windows))]
+    let spawned = std::process::Command::new("xdg-open").arg(std::path::Path::new(file).parent().unwrap_or(std::path::Path::new("."))).spawn();
+    if let Err(e) = spawned {
+        eprintln!("could not show file: {e}");
+    }
+}
+
+/// Every view shares one engine profile, so they must all agree on this.
+trait Extensions {
+    fn extensions(self) -> Self;
+}
+
+impl Extensions for WebViewBuilder<'_> {
+    fn extensions(self) -> Self {
+        #[cfg(windows)]
+        return wry::WebViewBuilderExtWindows::with_browser_extensions_enabled(self, true);
+        #[cfg(not(windows))]
+        self
+    }
+}
+
+fn extensions_dir() -> Option<std::path::PathBuf> {
+    session_path().map(|p| p.with_file_name("rusty-extensions"))
+}
+
+fn open_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
+    if let Some(name) = internal(&tab.url) {
+        let html = if name == "settings" { include_str!("settings.html") } else { include_str!("toolbar.html") };
+        let view = ui(proxy, &format!("window.PAGE='{name}'"), html)
+            .with_background_color(backdrop(window, cfg))
+            .with_bounds(layout(window).1)
+            .build_as_child(window)?;
+        #[cfg(windows)]
+        if let Err(e) = load_extensions(&view, proxy) {
+            eprintln!("extensions are unavailable: {e}");
+        }
+        return Ok(view);
+    }
+    let view = build_page(window, proxy, tab, cfg)?;
+    #[cfg(windows)]
+    if let Err(e) = native(&view, proxy, cfg).and_then(|_| follow_address(&view, proxy, tab.id)) {
+        eprintln!("some browser features are unavailable: {e}");
+    }
+    Ok(view)
+}
+
+/// Features wry doesn't expose: video full screen, saved passwords, extensions.
+#[cfg(windows)]
+fn native(view: &WebView, proxy: &EventLoopProxy<Msg>, cfg: &Value) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use webview2_com::ContainsFullScreenElementChangedEventHandler;
+    use windows_core::{Interface, BOOL};
+    let sender = proxy.clone();
+    let proxy = proxy.clone();
+    unsafe {
+        let core = view.controller().CoreWebView2()?;
+        let changed = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
+            if let Some(core) = core {
+                let mut on = BOOL::default();
+                core.ContainsFullScreenElement(&mut on)?;
+                let _ = proxy.send_event(Msg::VideoFull(on.as_bool()));
+            }
+            Ok(())
+        }));
+        core.add_ContainsFullScreenElementChanged(&changed, &mut Default::default())?;
+        // JavaScript off applies to websites only; Rusty's own pages need it.
+        let starting = webview2_com::NavigationStartingEventHandler::create(Box::new(|core, args| {
+            if let (Some(core), Some(args)) = (core, args) {
+                let mut uri = windows_core::PWSTR::null();
+                args.Uri(&mut uri)?;
+                let web = is_web(&webview2_com::take_pwstr(uri));
+                core.Settings()?.SetIsScriptEnabled(!web || text(&load_cfg(), "js", "on") == "on")?;
+            }
+            Ok(())
+        }));
+        core.add_NavigationStarting(&starting, &mut Default::default())?;
+        let permission = webview2_com::PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            if let Some(args) = args {
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                let key = if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+                    "camera"
+                } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                    "mic"
+                } else if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+                    "location"
+                } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+                    "notifications"
+                } else {
+                    return Ok(());
+                };
+                if text(&load_cfg(), key, "ask") == "block" {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                }
+            }
+            Ok(())
+        }));
+        core.add_PermissionRequested(&permission, &mut Default::default())?;
+        let progress = sender.clone();
+        let download = webview2_com::DownloadStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                args.SetHandled(true)?;
+                let op = args.DownloadOperation()?;
+                static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                RUNNING.with(|r| r.borrow_mut().insert(id, op.clone()));
+                let (one, two) = (progress.clone(), progress.clone());
+                let mut uri = windows_core::PWSTR::null();
+                op.Uri(&mut uri)?;
+                // Only ordinary web links are kept; a data: address can be enormous.
+                let url = Some(webview2_com::take_pwstr(uri)).filter(|u| u.starts_with("http") && u.len() <= 2000).unwrap_or_default();
+                let info = std::rc::Rc::new((url, now_secs(), std::time::Instant::now()));
+                let (first, second) = (info.clone(), info.clone());
+                let bytes = webview2_com::BytesReceivedChangedEventHandler::create(Box::new(move |op, _| op.map_or(Ok(()), |op| report(&one, id, &first, &op))));
+                op.add_BytesReceivedChanged(&bytes, &mut Default::default())?;
+                let state = webview2_com::StateChangedEventHandler::create(Box::new(move |op, _| op.map_or(Ok(()), |op| report(&two, id, &second, &op))));
+                op.add_StateChanged(&state, &mut Default::default())?;
+                report(&progress, id, &info, &op)?;
+            }
+            Ok(())
+        }));
+        core.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&download, &mut Default::default())?;
+    }
+    apply(view, cfg)?;
+    load_extensions(view, &sender)
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// Downloads still in progress. WebView2 calls us on the UI thread only.
+    static RUNNING: std::cell::RefCell<std::collections::HashMap<usize, webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation>> = Default::default();
+}
+
+#[cfg(windows)]
+fn cancel_download(id: usize) {
+    // Taken out first: cancelling can call straight back into `report`.
+    if let Some(op) = RUNNING.with(|r| r.borrow_mut().remove(&id)) {
+        if let Err(e) = unsafe { op.Cancel() } {
+            eprintln!("could not cancel download: {e}");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn report(proxy: &EventLoopProxy<Msg>, id: usize, info: &(String, u64, std::time::Instant), op: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows_core::PWSTR;
+    let (mut got, mut total, mut state, mut file) = (0i64, 0i64, COREWEBVIEW2_DOWNLOAD_STATE::default(), PWSTR::null());
+    unsafe {
+        op.BytesReceived(&mut got)?;
+        op.TotalBytesToReceive(&mut total)?;
+        op.State(&mut state)?;
+        op.ResultFilePath(&mut file)?;
+    }
+    let file = webview2_com::take_pwstr(file);
+    let name = file.rsplit(['\\', '/']).next().unwrap_or("download").to_string();
+    let state = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED || (total > 0 && got >= total) { 1 } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED { 2 } else { 0 };
+    // Removing it succeeds only once, so each finished file is saved to the list once.
+    if state != 0 && RUNNING.with(|r| r.borrow_mut().remove(&id)).is_some() && state == 1 {
+        let _ = proxy.send_event(Msg::Done(serde_json::json!({
+            "path": file, "url": info.0, "size": got.max(total),
+            "started": info.1, "finished": now_secs(), "secs": info.2.elapsed().as_secs_f64(),
+        })));
+    }
+    let _ = proxy.send_event(Msg::Progress(id, name, got, total, state));
+    Ok(())
+}
+
+/// Older lists saved only the path.
+fn saved_path(entry: &Value) -> Option<&str> {
+    entry.as_str().or_else(|| entry["path"].as_str())
+}
+
+fn files_script(cfg: &Value) -> String {
+    let rows: Vec<_> = cfg["downloads"].as_array().into_iter().flatten().map(|e| {
+        let path = std::path::Path::new(saved_path(e).unwrap_or(""));
+        let file = std::fs::metadata(path).ok();
+        // Older entries take their size and time from the file itself.
+        let size = e["size"].as_u64().or_else(|| file.as_ref().map(|m| m.len()));
+        let finished = e["finished"].as_u64().or_else(|| file.as_ref()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()));
+        #[cfg(windows)]
+        let icon = win::file_icon(path);
+        #[cfg(not(windows))]
+        let icon: Option<String> = None;
+        serde_json::json!([path.to_string_lossy().rsplit(['\\', '/']).next(), e["url"], size, e["started"], finished, e["secs"], icon])
+    }).collect();
+    format!("setFiles({})", serde_json::json!(rows))
+}
+
+type Download = (usize, String, i64, i64, std::time::Instant, u8);
+
+fn dl_script(list: &[Download]) -> String {
+    let rows: Vec<_> = list.iter().map(|d| (&d.1, d.2, d.3, d.4.elapsed().as_secs_f64(), d.5, d.0)).collect();
+    format!("setDownloads({})", serde_json::json!(rows))
+}
+
+/// Sites like the Web Store change the address without loading a new page.
+#[cfg(windows)]
+fn follow_address(view: &WebView, proxy: &EventLoopProxy<Msg>, id: u32) -> windows_core::Result<()> {
+    let proxy = proxy.clone();
+    let changed = webview2_com::SourceChangedEventHandler::create(Box::new(move |core, _| {
+        if let Some(core) = core {
+            let mut uri = windows_core::PWSTR::null();
+            unsafe { core.Source(&mut uri)? };
+            let _ = proxy.send_event(Msg::Url(id, webview2_com::take_pwstr(uri)));
+        }
+        Ok(())
+    }));
+    unsafe { view.controller().CoreWebView2()?.add_SourceChanged(&changed, &mut Default::default()) }
+}
+
+#[cfg(windows)]
+fn suspend(view: &WebView) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows_core::Interface;
+    let done = webview2_com::TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+    unsafe { view.controller().CoreWebView2()?.cast::<ICoreWebView2_3>()?.TrySuspend(&done) }
+}
+
+#[cfg(windows)]
+fn playing(view: &WebView) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+    use windows_core::{Interface, BOOL};
+    let mut on = BOOL::default();
+    let asked = unsafe {
+        view.controller()
+            .CoreWebView2()
+            .and_then(|core| core.cast::<ICoreWebView2_8>())
+            .and_then(|core| core.IsDocumentPlayingAudio(&mut on))
+    };
+    asked.is_ok() && on.as_bool()
+}
+
+#[cfg(not(windows))]
+fn playing(_: &WebView) -> bool {
+    false
+}
+
+/// The engine's own list of what is using memory.
+#[cfg(windows)]
+fn task_manager(view: &WebView) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_6;
+    use windows_core::Interface;
+    unsafe { view.controller().CoreWebView2()?.cast::<ICoreWebView2_6>()?.OpenTaskManagerWindow() }
+}
+
+/// Settings that can change while a page is open.
+#[cfg(windows)]
+fn apply(view: &WebView, cfg: &Value) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows_core::{Interface, HSTRING};
+    let on = |key: &str, default: &str| cfg[key].as_str().unwrap_or(default) == "on";
+    unsafe {
+        let core = view.controller().CoreWebView2()?;
+        let settings = core.Settings()?;
+        let forms: ICoreWebView2Settings4 = settings.cast()?;
+        // Rusty has its own password manager, so the engine's stays off.
+        forms.SetIsPasswordAutosaveEnabled(false)?;
+        forms.SetIsGeneralAutofillEnabled(on("fill", "on") && !private())?;
+        settings.cast::<ICoreWebView2Settings5>()?.SetIsPinchZoomEnabled(on("pinch", "on"))?;
+        settings.cast::<ICoreWebView2Settings6>()?.SetIsSwipeNavigationEnabled(on("swipe", "on"))?;
+        core.cast::<ICoreWebView2_8>()?.SetIsMuted(on("mute", "off"))?;
+        let profile = core.cast::<ICoreWebView2_13>()?.Profile()?;
+        let level = match text(cfg, "tracking", "balanced") {
+            "off" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+            "basic" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+            "strict" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+            _ => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+        };
+        profile.cast::<ICoreWebView2Profile3>()?.SetPreferredTrackingPreventionLevel(level)?;
+        if let Some(dir) = cfg["dlfolder"].as_str() {
+            profile.SetDefaultDownloadFolderPath(&HSTRING::from(dir))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2BrowserExtension, ICoreWebView2Profile7};
+
+#[cfg(windows)]
+fn profile(view: &WebView) -> windows_core::Result<ICoreWebView2Profile7> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+    use windows_core::Interface;
+    unsafe { view.controller().CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast() }
+}
+
+/// Loads everything in the extensions folder, once per run.
+#[cfg(windows)]
+fn load_extensions(view: &WebView, proxy: &EventLoopProxy<Msg>) -> windows_core::Result<()> {
+    static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let folders = extensions_dir().and_then(|d| std::fs::read_dir(d).ok());
+    if let Some(folders) = folders.filter(|_| !LOADED.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+        let profile = profile(view)?;
+        for folder in folders.flatten().filter(|f| f.path().is_dir()) {
+            add_extension(&profile, folder.path(), false, proxy)?;
+        }
+    }
+    Ok(())
+}
+
+/// `fresh` means we just copied it in, so a copy that fails to load is removed.
+#[cfg(windows)]
+fn add_extension(profile: &ICoreWebView2Profile7, folder: std::path::PathBuf, fresh: bool, proxy: &EventLoopProxy<Msg>) -> windows_core::Result<()> {
+    use webview2_com::{take_pwstr, BrowserExtensionEnableCompletedHandler, ProfileAddBrowserExtensionCompletedHandler};
+    use windows_core::{HSTRING, PWSTR};
+    let proxy = proxy.clone();
+    let path = HSTRING::from(folder.as_os_str());
+    let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, extension| {
+        match (result, extension) {
+            (Ok(()), Some(extension)) => {
+                let mut id = PWSTR::null();
+                unsafe { extension.Id(&mut id)? };
+                let id = take_pwstr(id);
+                // Keep it off if the user turned it off earlier.
+                if load_cfg()["extoff"].as_array().is_some_and(|off| off.iter().any(|x| *x == id.as_str())) {
+                    let ignore = BrowserExtensionEnableCompletedHandler::create(Box::new(|_| Ok(())));
+                    unsafe { extension.Enable(false, &ignore)? };
+                }
+                let _ = proxy.send_event(Msg::ExtLoaded(id, folder.clone()));
+            }
+            (Err(e), _) => {
+                if fresh {
+                    let _ = std::fs::remove_dir_all(&folder);
+                }
+                let _ = proxy.send_event(Msg::Notice(format!("Could not load the extension: {e}")));
+            }
+            _ => {}
+        }
+        Ok(())
+    }));
+    unsafe { profile.AddBrowserExtension(&path, &done) }
+}
+
+#[cfg(windows)]
+fn read_extension(extension: &ICoreWebView2BrowserExtension) -> windows_core::Result<(String, String, bool)> {
+    use webview2_com::take_pwstr;
+    use windows_core::{BOOL, PWSTR};
+    let (mut id, mut name, mut on) = (PWSTR::null(), PWSTR::null(), BOOL::default());
+    unsafe {
+        extension.Id(&mut id)?;
+        extension.Name(&mut name)?;
+        extension.IsEnabled(&mut on)?;
+    }
+    Ok((take_pwstr(id), take_pwstr(name), on.as_bool()))
+}
+
+/// List, toggle or remove extensions. The engine answers later, through messages.
+#[cfg(windows)]
+fn extension_command(view: &WebView, proxy: &EventLoopProxy<Msg>, what: &str, id: &str) -> windows_core::Result<()> {
+    use webview2_com::{BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler};
+    let (proxy, what, id) = (proxy.clone(), what.to_string(), id.to_string());
+    let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
+        result?;
+        let mut found = Vec::new();
+        if let Some(list) = list {
+            let mut count = 0u32;
+            unsafe {
+                list.Count(&mut count)?;
+                for i in 0..count {
+                    found.push(list.GetValueAtIndex(i)?);
+                }
+            }
+        }
+        if what == "extlist" {
+            let _ = proxy.send_event(Msg::Extensions(found.iter().filter_map(|x| read_extension(x).ok()).collect()));
+            return Ok(());
+        }
+        let Some(extension) = found.into_iter().find(|x| read_extension(x).is_ok_and(|info| info.0 == id)) else {
+            return Ok(());
+        };
+        if what == "exttoggle" {
+            let on = !read_extension(&extension)?.2;
+            let done = BrowserExtensionEnableCompletedHandler::create(Box::new(move |result| {
+                result?;
+                let _ = proxy.send_event(Msg::ExtState(id.clone(), on));
+                Ok(())
+            }));
+            unsafe { extension.Enable(on, &done) }
+        } else {
+            let done = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |result| {
+                result?;
+                let _ = proxy.send_event(Msg::ExtRemoved(id.clone()));
+                Ok(())
+            }));
+            unsafe { extension.Remove(&done) }
+        }
+    }));
+    unsafe { profile(view)?.GetBrowserExtensions(&handler) }
+}
+
+/// The page to show for an extension: WebView2 has no extension toolbar buttons.
+fn extension_page(folder: &str) -> Option<String> {
+    let manifest = std::fs::read_to_string(std::path::Path::new(folder).join("manifest.json")).ok()?;
+    let m: Value = serde_json::from_str(&manifest).ok()?;
+    // Bound to a name so the borrow of `m` ends before `m` is dropped.
+    let page = [&m["options_page"], &m["options_ui"]["page"], &m["action"]["default_popup"], &m["browser_action"]["default_popup"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .map(|p| p.trim_start_matches('/').to_string());
+    page
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        // Chrome adds _metadata to installed extensions; it can't be loaded unpacked.
+        if kind.is_dir() && entry.file_name().to_str() != Some("_metadata") {
+            copy_dir(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a picked folder into our own, so it still works if the original moves.
+fn import_extension(picked: &std::path::Path) -> Result<(std::path::PathBuf, bool), String> {
+    if !picked.join("manifest.json").is_file() {
+        return Err("That folder has no manifest.json. Pick the extension's own folder.".into());
+    }
+    let dir = extensions_dir().ok_or("No data folder found.")?;
+    if picked.parent() == Some(dir.as_path()) {
+        return Ok((picked.to_path_buf(), false));
+    }
+    if dir.starts_with(picked) {
+        return Err("Pick the extension's own folder.".into());
+    }
+    let name = picked.file_name().and_then(|n| n.to_str()).unwrap_or("extension");
+    let mut to = dir.join(name);
+    let mut n = 2;
+    while to.exists() {
+        to = dir.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    copy_dir(picked, &to).map_err(|e| format!("Could not copy the extension: {e}"))?;
+    Ok((to, true))
+}
+
+fn is_web(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Safe to put on a shortcut's command line.
+fn app_url(url: &str) -> bool {
+    is_web(url) && !url.contains(|c: char| c == '"' || c.is_whitespace() || c.is_control())
+}
+
+/// A file name for the shortcut, made from the page title.
+fn app_name(title: &str) -> String {
+    let clean: String = title.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).take(60).collect();
+    let clean = clean.trim().trim_end_matches('.').trim();
+    if clean.is_empty() { "Web app".to_string() } else { clean.to_string() }
+}
+
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// A stable id for an installed site.
+fn app_id(url: &str) -> String {
+    let hash = url.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+fn apps_dir() -> Option<std::path::PathBuf> {
+    session_path().map(|p| p.with_file_name("rusty-apps"))
+}
+
+/// Windows icons may hold a PNG, so wrapping one is enough.
+fn to_ico(image: &[u8]) -> Option<Vec<u8>> {
+    if image.starts_with(&[0, 0, 1, 0]) {
+        return Some(image.to_vec());
+    }
+    if !image.starts_with(b"\x89PNG") || image.len() < 24 {
+        return None;
+    }
+    let size = |at: usize| u32::from_be_bytes([image[at], image[at + 1], image[at + 2], image[at + 3]]);
+    let (w, h) = (size(16), size(20));
+    if w == 0 || h == 0 || w > 256 || h > 256 {
+        return None;
+    }
+    // 256 is written as 0.
+    let mut ico = vec![0, 0, 1, 0, 1, 0, w as u8, h as u8, 0, 0, 1, 0, 32, 0];
+    ico.extend((image.len() as u32).to_le_bytes());
+    ico.extend(22u32.to_le_bytes());
+    ico.extend(image);
+    Some(ico)
+}
+
+#[cfg(windows)]
+fn fetch_icon(source: &str, ico: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let raw = ico.with_extension("img");
+    let ran = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri $env:RUSTY_ICON -OutFile $env:RUSTY_OUT"])
+        .env("RUSTY_ICON", source)
+        .env("RUSTY_OUT", &raw)
+        .creation_flags(NO_WINDOW)
+        .status();
+    let image = ran.ok().and_then(|_| std::fs::read(&raw).ok()).and_then(|b| to_ico(&b));
+    let _ = std::fs::remove_file(raw);
+    image.is_some_and(|i| std::fs::write(ico, i).is_ok())
+}
+
+/// Makes a site its own app: icon, taskbar identity and shortcuts.
+#[cfg(windows)]
+fn install_app(url: &str, title: &str, icons: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = apps_dir().ok_or("No data folder.")?;
+    std::fs::create_dir_all(&dir)?;
+    let id = app_id(url);
+    let name = app_name(title);
+    let ico = dir.join(format!("{id}.ico"));
+    let mut sources: Vec<String> = serde_json::from_str(icons).unwrap_or_default();
+    sources.extend(passwords::origin(url).map(|o| format!("{o}/favicon.ico")));
+    let _ = sources.iter().filter(|s| app_url(s)).any(|s| fetch_icon(s, &ico));
+    let record = dir.join(format!("{id}.txt"));
+    let reinstall = record.exists();
+    let exe = std::env::current_exe()?;
+    let args = format!("--app={url}");
+    win::shortcuts(&name, reinstall, &exe, &args, ico.is_file().then_some(ico.as_path()), &format!("Rusty.App.{id}"))?;
+    std::fs::write(record, &name)?;
+    std::process::Command::new(exe).arg(args).spawn()?;
+    Ok(())
+}
+
+/// Lists Rusty in Windows' default apps. Windows only lets the user pick the default.
+#[cfg(windows)]
+fn make_default() -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const APP: &str = r"HKCU\Software\Clients\StartMenuInternet\Rusty";
+    const CLASS: &str = r"HKCU\Software\Classes\RustyHTML";
+    let exe = std::env::current_exe()?.display().to_string();
+    let add = |key: &str, name: Option<&str>, value: &str| -> std::io::Result<()> {
+        let mut reg = std::process::Command::new("reg");
+        reg.args(["add", key]);
+        match name {
+            Some(name) => reg.args(["/v", name]),
+            None => reg.arg("/ve"),
+        };
+        reg.args(["/d", value, "/f"]).creation_flags(NO_WINDOW).status().map(|_| ())
+    };
+    add(CLASS, None, "Rusty HTML Document")?;
+    add(&format!(r"{CLASS}\shell\open\command"), None, &format!("\"{exe}\" \"%1\""))?;
+    add(APP, None, "Rusty Browser")?;
+    add(&format!(r"{APP}\shell\open\command"), None, &format!("\"{exe}\""))?;
+    add(&format!(r"{APP}\Capabilities"), Some("ApplicationName"), "Rusty Browser")?;
+    add(&format!(r"{APP}\Capabilities"), Some("ApplicationDescription"), "A small web browser")?;
+    for scheme in ["http", "https"] {
+        add(&format!(r"{APP}\Capabilities\URLAssociations"), Some(scheme), "RustyHTML")?;
+    }
+    add(r"HKCU\Software\RegisteredApplications", Some("Rusty"), r"Software\Clients\StartMenuInternet\Rusty\Capabilities")?;
+    std::process::Command::new("explorer").arg("ms-settings:defaultapps").spawn().map(|_| ())
+}
+
+/// An installed site: one page in an ordinary window, without tabs or address bar.
+fn run_app(url: String) -> Result<(), Box<dyn std::error::Error>> {
+    let id = app_id(&url);
+    #[cfg(windows)]
+    win::set_app_id(&format!("Rusty.App.{id}"));
+    let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_title("Rusty app")
+        .with_inner_size(LogicalSize::new(1100.0, 750.0))
+        .build(&event_loop)?;
+    #[cfg(windows)]
+    if let Some(ico) = apps_dir().map(|d| d.join(format!("{id}.ico"))) {
+        use tao::platform::windows::{IconExtWindows, WindowExtWindows};
+        window.set_window_icon(tao::window::Icon::from_path(&ico, None).ok());
+        window.set_taskbar_icon(tao::window::Icon::from_path(&ico, Some(tao::dpi::PhysicalSize::new(64, 64))).ok());
+    }
+    let proxy = event_loop.create_proxy();
+    let title = proxy.clone();
+    let view = WebViewBuilder::new()
+        .with_url(url.as_str())
+        .extensions()
+        .with_document_title_changed_handler(move |t| {
+            let _ = title.send_event(Msg::Title(0, t));
+        })
+        .build(&window)?;
+    #[cfg(windows)]
+    if let Err(e) = native(&view, &proxy, &load_cfg()) {
+        eprintln!("some browser features are unavailable: {e}");
+    }
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        let _keep = &view;
+        match event {
+            Event::UserEvent(Msg::Title(_, t)) => window.set_title(&t),
+            Event::UserEvent(Msg::VideoFull(on)) => window.set_fullscreen(on.then_some(tao::window::Fullscreen::Borderless(None))),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            _ => {}
+        }
+    })
+}
+
+/// Save the session, and forget history if the user asked for that.
+fn finish(tabs: &[Tab], active: usize) {
+    save(tabs, active);
+    let mut cfg = load_cfg();
+    if !private() && text(&cfg, "clearexit", "off") == "on" {
+        cfg["history"] = serde_json::json!([]);
+        store(&cfg);
+    }
+}
+
+#[cfg(windows)]
+fn autostart(on: bool) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let mut reg = std::process::Command::new("reg");
+    if on {
+        let exe = format!("\"{}\"", std::env::current_exe()?.display());
+        reg.args(["add", RUN, "/v", "Rusty Browser", "/d", &exe, "/f"]);
+    } else {
+        reg.args(["delete", RUN, "/v", "Rusty Browser", "/f"]);
+    }
+    reg.creation_flags(NO_WINDOW).status().map(|_| ())
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // After "Restart", give the old engine a moment to close.
+    if std::env::var_os("RUSTY_RESTART").is_some() {
+        std::env::remove_var("RUSTY_RESTART");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    // Must be set before the first web view; WebView2 adds these to its own settings.
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", engine_state(&load_cfg()));
+    BOOKBAR.store(text(&load_cfg(), "bookbar", "off") == "on", Ordering::Relaxed);
+
+    if let Some(url) = std::env::args().find_map(|a| a.strip_prefix("--app=").filter(|u| app_url(u)).map(str::to_string)) {
+        return run_app(url);
+    }
+
+    let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_title("Rusty Browser")
+        .with_decorations(false)
+        .with_inner_size(LogicalSize::new(1100.0, 750.0))
+        .build(&event_loop)?;
+    let proxy = event_loop.create_proxy();
+
+    let toolbar = chrome(&window, &proxy, layout(&window).0, "", backdrop(&window, &load_cfg()))?;
+    // The menu is its own small view on top of the page, and only exists while open.
+    let mut popup: Option<(WebView, Window)> = None;
+
+    let mut cfg = load_cfg();
+    let on_start = text(&cfg, "onstart", "restore");
+    let saved = session_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let (mut tabs, mut active) = decode(if extra() || on_start != "restore" { "" } else { &saved });
+    if !extra() && on_start == "page" {
+        let pages: Vec<Tab> = text(&cfg, "startpages", "")
+            .lines()
+            .filter_map(|l| to_url(l, engine(&cfg)))
+            .enumerate()
+            .map(|(i, url)| Tab::new(i as u32, &url))
+            .collect();
+        if !pages.is_empty() {
+            (tabs, active) = (pages, 0);
+        }
+    }
+    // A link clicked elsewhere (when Rusty is the default browser).
+    if let Some(url) = std::env::args().nth(1).filter(|a| is_web(a)) {
+        tabs[active].url = url;
+    }
+    let mut next_id = tabs.len() as u32;
+    // Live pages, least recently used first. The last one is on screen.
+    let mut views: Vec<(u32, WebView)> = vec![(tabs[active].id, open_page(&window, &proxy, &tabs[active], &cfg)?)];
+    let mut menu = false;
+    let mut section = String::new();
+    let mut full = false;
+    let mut last = String::new();
+    // A login waiting for "Save password", and which saved one to fill next.
+    let mut pending: Option<passwords::Login> = None;
+    let mut next_fill = 0;
+    let mut downloads: Vec<Download> = Vec::new();
+    let mut told = std::time::Instant::now();
+    // The page that last opened the password panel by itself.
+    let mut asked = String::new();
+
+    event_loop.run(move |event, target, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        let (mut switch, mut redraw, mut arrange) = (false, false, false);
+        let mut result = Ok(());
+
+        // Shortcuts become the same commands the toolbar sends.
+        let event = match event {
+            Event::UserEvent(Msg::Key(k)) => {
+                let n = tabs.len();
+                let cmd = match k.as_str() {
+                    "t" => "new".to_string(),
+                    "away" => "closemenu".to_string(),
+                    "h" => "show:history".to_string(),
+                    "j" => "show:downloads".to_string(),
+                    "delete" => "show:clear".to_string(),
+                    "d" => "mark".to_string(),
+                    "full" => "full".to_string(),
+                    "w" if n > 1 => format!("close:{active}"),
+                    "tab" => format!("sel:{}", (active + 1) % n),
+                    "prev" => format!("sel:{}", (active + n - 1) % n),
+                    "l" => {
+                        menu = false;
+                        arrange = true;
+                        result = toolbar.focus().and_then(|_| toolbar.evaluate_script("document.getElementById('url').focus()"));
+                        String::new()
+                    }
+                    _ => String::new(),
+                };
+                Event::UserEvent(Msg::Command(cmd))
+            }
+            other => other,
+        };
+
+        match event {
+            Event::UserEvent(Msg::Command(cmd)) => {
+                let (name, arg) = cmd.split_once(':').unwrap_or((cmd.as_str(), ""));
+                let index = arg.parse::<usize>().ok().filter(|i| *i < tabs.len());
+                let id = tabs[active].id;
+                let page = views.last().filter(|v| v.0 == id).map(|v| &v.1);
+                match name {
+                    "ready" => (redraw, arrange) = (true, true),
+                    "new" => {
+                        tabs.push(Tab::new(next_id, ""));
+                        next_id += 1;
+                        active = tabs.len() - 1;
+                        switch = true;
+                    }
+                    "sel" => {
+                        if let Some(i) = index {
+                            active = i;
+                            switch = true;
+                        }
+                    }
+                    "close" => {
+                        if let Some(i) = index {
+                            let gone = tabs.remove(i).id;
+                            views.retain(|v| v.0 != gone);
+                            if tabs.is_empty() {
+                                finish(&[], 0);
+                                *control_flow = ControlFlow::Exit;
+                                return;
+                            }
+                            if i < active || active == tabs.len() {
+                                active -= 1;
+                            }
+                            switch = true;
+                        }
+                    }
+                    "home" => {
+                        tabs[active].url.clear();
+                        tabs[active].title = "New tab".to_string();
+                        views.retain(|v| v.0 != id);
+                        switch = true;
+                    }
+                    "back" | "forward" | "reload" => {
+                        let js = if name == "reload" { "location.reload()".to_string() } else { format!("history.{name}()") };
+                        if let Some(p) = page {
+                            result = p.evaluate_script(&js);
+                        }
+                    }
+                    "go" if internal(&tabs[active].url).is_some() => {
+                        // Swap the trusted view for an ordinary page before loading anything.
+                        if let Some(url) = to_url(arg, engine(&cfg)) {
+                            tabs[active].url = url;
+                            views.retain(|v| v.0 != id);
+                            switch = true;
+                        }
+                    }
+                    "show" => {
+                        let name = if matches!(arg, "clear" | "extensions" | "about" | "passwords") { "settings" } else { arg };
+                        if let Some(name) = internal(&format!("rusty:{name}")) {
+                            let url = format!("rusty:{name}");
+                            active = tabs.iter().position(|t| t.url == url).unwrap_or_else(|| {
+                                let mut tab = Tab::new(next_id, &url);
+                                tab.title = format!("{}{}", name[..1].to_uppercase(), &name[1..]);
+                                tabs.push(tab);
+                                next_id += 1;
+                                tabs.len() - 1
+                            });
+                            section = arg.to_string();
+                            switch = true;
+                        }
+                    }
+                    "group" => {
+                        tabs[active].group = arg.parse().unwrap_or(0);
+                        redraw = true;
+                    }
+                    "go" => {
+                        if let (Some(p), Some(url)) = (page, to_url(arg, engine(&cfg))) {
+                            result = p.load_url(&url);
+                            menu = false;
+                            arrange = true;
+                        }
+                    }
+                    "newwin" | "private" => {
+                        let flag = if name == "private" { "--private" } else { "--window" };
+                        if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(flag).spawn()) {
+                            eprintln!("could not open window: {e}");
+                        }
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "downloads" => {
+                        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+                            let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                            let dir = std::path::Path::new(&home).join("Downloads");
+                            if let Err(e) = std::process::Command::new(opener).arg(dir).spawn() {
+                                eprintln!("could not open downloads: {e}");
+                            }
+                        }
+                    }
+                    "print" => {
+                        if let Some(p) = page {
+                            result = p.set_visible(true).and_then(|_| p.print());
+                        }
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "full" => {
+                        full = !full;
+                        window.set_fullscreen(full.then_some(tao::window::Fullscreen::Borderless(None)));
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "find" => {
+                        if let Some(p) = page {
+                            result = p.evaluate_script(&format!("window.find({},false,false,true)", serde_json::json!(arg)));
+                        }
+                    }
+                    "reveal" => {
+                        if let Some(file) = arg.parse::<usize>().ok().and_then(|i| saved_path(&cfg["downloads"][i])) {
+                            reveal(file);
+                        }
+                    }
+                    "undl" => {
+                        cfg = load_cfg();
+                        if let (Some(list), Ok(i)) = (cfg["downloads"].as_array_mut(), arg.parse::<usize>()) {
+                            if i < list.len() {
+                                list.remove(i);
+                            }
+                        }
+                        store(&cfg);
+                        redraw = true;
+                    }
+                    "extensions" => {
+                        if let Some(dir) = extensions_dir() {
+                            let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::process::Command::new(opener).arg(&dir).spawn()) {
+                                eprintln!("could not open extensions folder: {e}");
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    "addstore" => {
+                        // One install at a time.
+                        static BUSY: AtomicBool = AtomicBool::new(false);
+                        let problem = match (store::id(arg), extensions_dir()) {
+                            _ if private() => Some("Add extensions from a normal window."),
+                            (None, _) => Some("That is not a Chrome Web Store extension link."),
+                            (_, None) => Some("No data folder found."),
+                            _ if BUSY.swap(true, Ordering::Relaxed) => Some("An extension is already being added."),
+                            (Some(id), Some(dir)) => {
+                                let done = proxy.clone();
+                                std::thread::spawn(move || {
+                                    match store::fetch(&id, &dir) {
+                                        Ok(Some(folder)) => {
+                                            let _ = done.send_event(Msg::ExtPicked(folder));
+                                            let _ = done.send_event(Msg::Command("show:extensions".into()));
+                                        }
+                                        Ok(None) => {}
+                                        Err(e) => {
+                                            rfd::MessageDialog::new().set_title("Rusty").set_description(e).show();
+                                        }
+                                    }
+                                    BUSY.store(false, Ordering::Relaxed);
+                                });
+                                None
+                            }
+                        };
+                        if let Some(problem) = problem {
+                            std::thread::spawn(move || {
+                                rfd::MessageDialog::new().set_title("Rusty").set_description(problem).show();
+                            });
+                        }
+                    }
+                    #[cfg(windows)]
+                    "taskman" => {
+                        if let Some(p) = page {
+                            if let Err(e) = task_manager(p) {
+                                eprintln!("could not open the task manager: {e}");
+                            }
+                        }
+                    }
+                    "open" => {
+                        let _ = proxy.send_event(Msg::Open(arg.to_string()));
+                    }
+                    #[cfg(windows)]
+                    "extlist" | "exttoggle" | "extremove" => {
+                        if private() {
+                            let _ = proxy.send_event(Msg::Notice("Manage extensions from a normal window.".into()));
+                        } else if let Some(p) = page {
+                            if let Err(e) = extension_command(p, &proxy, name, arg) {
+                                eprintln!("extensions are unavailable: {e}");
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    "extadd" if !private() => {
+                        // The picker waits for the user, so it gets its own thread.
+                        let picked = proxy.clone();
+                        std::thread::spawn(move || {
+                            if let Some(dir) = rfd::FileDialog::new().set_title("Choose an extension folder").pick_folder() {
+                                let _ = picked.send_event(Msg::ExtPicked(dir));
+                            }
+                        });
+                    }
+                    "install" => {
+                        if let Some(p) = page.filter(|_| app_url(&tabs[active].url)) {
+                            let (url, title, found) = (tabs[active].url.clone(), tabs[active].title.clone(), proxy.clone());
+                            // Ask the page where its best icon is.
+                            let script = r#"[...document.querySelectorAll('link[rel~="apple-touch-icon"],link[rel~="icon"]')].map(l=>l.href).filter(h=>/^https?:/.test(h)&&!/\.svg/i.test(h)).slice(0,4)"#;
+                            result = p.evaluate_script_with_callback(script, move |icons| {
+                                let _ = found.send_event(Msg::Install(url.clone(), title.clone(), icons));
+                            });
+                        }
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "restart" => {
+                        finish(&tabs, active);
+                        match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).env("RUSTY_RESTART", "1").spawn()) {
+                            Ok(_) => *control_flow = ControlFlow::Exit,
+                            Err(e) => eprintln!("could not restart: {e}"),
+                        }
+                    }
+                    "usecurrent" => {
+                        cfg = load_cfg();
+                        let open: Vec<&str> = tabs.iter().map(|t| t.url.as_str()).filter(|u| is_web(u)).collect();
+                        cfg["startpages"] = open.join("\n").into();
+                        cfg["onstart"] = "page".into();
+                        store(&cfg);
+                        redraw = true;
+                    }
+                    #[cfg(windows)]
+                    "dlfolder" | "pwimport" => {
+                        let (picked, import) = (proxy.clone(), name == "pwimport");
+                        std::thread::spawn(move || {
+                            let dialog = rfd::FileDialog::new();
+                            let chosen = if import { dialog.add_filter("CSV", &["csv"]).pick_file() } else { dialog.pick_folder() };
+                            if let Some(path) = chosen {
+                                let _ = picked.send_event(if import { Msg::Import(path) } else { Msg::Folder(path) });
+                            }
+                        });
+                    }
+                    "pwsave" => {
+                        if let Some(mut login) = pending.take() {
+                            // The name can be corrected in the popup.
+                            if !arg.is_empty() {
+                                login.1 = arg.to_string();
+                            }
+                            if let Err(e) = passwords::add(vec![login]) {
+                                eprintln!("could not save password: {e}");
+                            }
+                        }
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "pwnever" => {
+                        cfg = load_cfg();
+                        let mut never = cfg["pwnever"].as_array().cloned().unwrap_or_default();
+                        if let Some(login) = pending.take() {
+                            never.push(login.0.into());
+                        }
+                        cfg["pwnever"] = never.into();
+                        store(&cfg);
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "pwdrop" => {
+                        pending = None;
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "pwfill" => {
+                        let site = passwords::origin(&tabs[active].url);
+                        let found: Vec<passwords::Login> = passwords::load().unwrap_or_default().into_iter().filter(|l| Some(&l.0) == site.as_ref()).collect();
+                        // Clicking again moves to the next account.
+                        if let (Some(p), false) = (page, found.is_empty()) {
+                            result = p.evaluate_script(&passwords::fill(&found[arg.parse().unwrap_or(next_fill) % found.len()]));
+                            next_fill += 1;
+                        }
+                        if menu {
+                            (menu, arrange, redraw) = (false, true, true);
+                        }
+                    }
+                    // Only the settings page is ever sent saved passwords.
+                    "pwlist" | "pwshow" | "pwdel" | "pwadd" if tabs[active].url == "rusty:settings" => {
+                        let done = match name {
+                            "pwdel" => arg.parse::<usize>().map_or(Ok(()), passwords::remove),
+                            "pwadd" => match serde_json::from_str::<passwords::Login>(arg) {
+                                Ok((site, user, pass)) => {
+                                    let full = if site.contains("://") { site } else { format!("https://{site}") };
+                                    match passwords::origin(&full) {
+                                        Some(site) => passwords::add(vec![(site, user, pass)]),
+                                        None => Err("That website address isn't valid.".into()),
+                                    }
+                                }
+                                Err(e) => Err(e.to_string()),
+                            },
+                            _ => Ok(()),
+                        };
+                        let script = match done.and_then(|_| passwords::load()) {
+                            Ok(list) if name == "pwshow" => arg
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|i| list.get(i).map(|l| format!("showPassword({i},{})", serde_json::json!(l.2)))),
+                            Ok(list) => {
+                                let shown: Vec<(&str, &str)> = list.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect();
+                                Some(format!("showPasswords({})", serde_json::json!(shown)))
+                            }
+                            Err(e) => Some(format!("notice({})", serde_json::json!(e))),
+                        };
+                        if let (Some(p), Some(script)) = (page, script) {
+                            result = p.evaluate_script(&script);
+                        }
+                    }
+                    #[cfg(windows)]
+                    "default" => {
+                        if let Err(e) = make_default() {
+                            eprintln!("could not register Rusty: {e}");
+                        }
+                    }
+                    #[cfg(windows)]
+                    "proxy" => {
+                        if let Err(e) = std::process::Command::new("explorer").arg("ms-settings:network-proxy").spawn() {
+                            eprintln!("could not open proxy settings: {e}");
+                        }
+                    }
+                    "datafolder" => {
+                        if let Some(dir) = session_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                            let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                            if let Err(e) = std::process::Command::new(opener).arg(dir).spawn() {
+                                eprintln!("could not open data folder: {e}");
+                            }
+                        }
+                    }
+                    "reset" => {
+                        cfg = load_cfg();
+                        if let Some(all) = cfg.as_object_mut() {
+                            all.retain(|k, _| ["marks", "history", "downloads", "extfolders", "extoff"].contains(&k.as_str()));
+                        }
+                        store(&cfg);
+                        BOOKBAR.store(false, Ordering::Relaxed);
+                        #[cfg(windows)]
+                        if let Err(e) = autostart(false) {
+                            eprintln!("could not change startup: {e}");
+                        }
+                        (arrange, redraw) = (true, true);
+                    }
+                    "unhist" => {
+                        cfg = load_cfg();
+                        if let (Some(list), Ok(i)) = (cfg["history"].as_array_mut(), arg.parse::<usize>()) {
+                            if i < list.len() {
+                                list.remove(i);
+                            }
+                        }
+                        store(&cfg);
+                        redraw = true;
+                    }
+                    "clear" => {
+                        cfg = load_cfg();
+                        if arg.split(':').next().unwrap_or("").contains('c') {
+                            if let Some(p) = page {
+                                result = p.clear_all_browsing_data();
+                            }
+                        }
+                        let (what, range) = arg.split_once(':').unwrap_or((arg, "0"));
+                        let since = range.parse().ok().filter(|r| *r > 0).map_or(0, |r| now_secs().saturating_sub(r));
+                        if what.contains('h') {
+                            if let Some(list) = cfg["history"].as_array_mut() {
+                                list.retain(|h| h[2].as_u64().unwrap_or(0) < since);
+                            }
+                        }
+                        if what.contains('d') {
+                            downloads.retain(|d| d.5 == 0);
+                        }
+                        for (letter, key) in [('d', "downloads")] {
+                            if what.contains(letter) {
+                                cfg[key] = serde_json::json!([]);
+                            }
+                        }
+                        store(&cfg);
+                        redraw = true;
+                    }
+                    "exit" => {
+                        finish(&tabs, active);
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    "closemenu" => {
+                        if menu {
+                            (menu, arrange, redraw) = (false, true, true);
+                        }
+                    }
+                    "drag" => {
+                        if let Err(e) = window.drag_window() {
+                            eprintln!("could not move window: {e}");
+                        }
+                    }
+                    "min" => window.set_minimized(true),
+                    "max" => window.set_maximized(!window.is_maximized()),
+                    "devtools" => {
+                        if let Some(p) = page {
+                            p.open_devtools();
+                        }
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "menu" => {
+                        section.clear();
+                        menu = !menu;
+                        arrange = true;
+                        redraw = true;
+                    }
+                    #[cfg(windows)]
+                    "dlcancel" => {
+                        if let Ok(id) = arg.parse::<usize>() {
+                            cancel_download(id);
+                            if let Some(d) = downloads.iter_mut().find(|d| d.0 == id && d.5 == 0) {
+                                d.5 = 2;
+                            }
+                            (arrange, redraw) = (true, true);
+                        }
+                    }
+                    "panel" => {
+                        menu = !(menu && section == arg);
+                        section = arg.to_string();
+                        (arrange, redraw) = (true, true);
+                    }
+                    "set" | "mark" | "unmark" => {
+                        cfg = load_cfg();
+                        if name == "set" {
+                            if let Some((k, v)) = arg.split_once('=') {
+                                cfg[k] = v.into();
+                                if k == "bookbar" {
+                                    BOOKBAR.store(v == "on", Ordering::Relaxed);
+                                }
+                                #[cfg(windows)]
+                                {
+                                    if k == "autostart" {
+                                        if let Err(e) = autostart(v == "on") {
+                                            eprintln!("could not change startup: {e}");
+                                        }
+                                    }
+                                    for (_, view) in &views {
+                                        if let Err(e) = apply(view, &cfg) {
+                                            eprintln!("could not apply setting: {e}");
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut marks = cfg["marks"].as_array().cloned().unwrap_or_default();
+                            if name == "unmark" {
+                                if let Some(i) = arg.parse().ok().filter(|i| *i < marks.len()) {
+                                    marks.remove(i);
+                                }
+                            } else if !tabs[active].url.is_empty() && internal(&tabs[active].url).is_none() && !marks.iter().any(|m| m[1] == tabs[active].url.as_str()) {
+                                marks.push(serde_json::json!([tabs[active].title, tabs[active].url]));
+                            }
+                            cfg["marks"] = marks.into();
+                        }
+                        store(&cfg);
+                        arrange = true;
+                        redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            Event::UserEvent(Msg::Url(id, url)) => {
+                let url = if url.starts_with("data:") || url.starts_with("about:") { String::new() } else { url };
+                if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
+                    redraw = tab.url != url;
+                    tab.url = url;
+                }
+            }
+            Event::UserEvent(Msg::Title(id, title)) => {
+                if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
+                    redraw = tab.title != title;
+                    tab.title = title;
+                    if !private() && tab.url.starts_with("http") && text(&load_cfg(), "remember", "on") == "on" {
+                        cfg = load_cfg();
+                        let mut seen = cfg["history"].as_array().cloned().unwrap_or_default();
+                        seen.retain(|h| h[1] != tab.url.as_str());
+                        seen.insert(0, serde_json::json!([tab.title, tab.url, now_secs()]));
+                        seen.truncate(500);
+                        cfg["history"] = seen.into();
+                        store(&cfg);
+                    }
+                }
+            }
+            Event::UserEvent(Msg::VideoFull(on)) => {
+                full = on;
+                window.set_fullscreen(full.then_some(tao::window::Fullscreen::Borderless(None)));
+                (menu, arrange, redraw) = (false, true, true);
+            }
+            Event::UserEvent(Msg::Progress(key, name, got, total, state)) => {
+                match downloads.iter_mut().find(|d| d.0 == key) {
+                    Some(d) => (d.2, d.3, d.5) = (got, total, state),
+                    None => downloads.insert(0, (key, name, got, total, std::time::Instant::now(), state)),
+                }
+                // Forget the oldest finished ones, never one still running.
+                while downloads.len() > 8 {
+                    match downloads.iter().rposition(|d| d.5 != 0) {
+                        Some(i) => downloads.remove(i),
+                        None => break,
+                    };
+                }
+                if state != 0 || told.elapsed().as_millis() > 300 {
+                    told = std::time::Instant::now();
+                    let script = dl_script(&downloads);
+                    result = toolbar.evaluate_script(&script);
+                    if let Some((p, _)) = &popup {
+                        result = result.and(p.evaluate_script(&script));
+                    }
+                    if tabs[active].url == "rusty:downloads" {
+                        if let Some((_, p)) = views.last() {
+                            result = result.and(p.evaluate_script(&script));
+                        }
+                    }
+                }
+            }
+            Event::UserEvent(Msg::Ask(site)) => {
+                let here = passwords::origin(&tabs[active].url);
+                if !menu && asked != tabs[active].url && here.as_ref() == Some(&site) && passwords::load().unwrap_or_default().iter().any(|l| l.0 == site) {
+                    asked = tabs[active].url.clone();
+                    section = "pw".to_string();
+                    (menu, arrange, redraw) = (true, true, true);
+                }
+            }
+            Event::UserEvent(Msg::Done(file)) => {
+                if !private() {
+                    cfg = load_cfg();
+                    let mut list = cfg["downloads"].as_array().cloned().unwrap_or_default();
+                    list.insert(0, file.into());
+                    list.truncate(50);
+                    cfg["downloads"] = list.into();
+                    store(&cfg);
+                    redraw = true;
+                    if text(&cfg, "showdl", "off") == "on" {
+                        let _ = proxy.send_event(Msg::Command("show:downloads".into()));
+                    }
+                }
+            }
+            Event::UserEvent(Msg::Login(site, user, pass)) => {
+                cfg = load_cfg();
+                let login = (site, user, pass);
+                let known = passwords::load().map_or(true, |list| list.contains(&login));
+                if !private() && text(&cfg, "savepw", "on") == "on" && !known && pending.as_ref() != Some(&login)
+                    && !cfg["pwnever"].as_array().is_some_and(|n| n.iter().any(|s| *s == login.0.as_str())) {
+                    pending = Some(login);
+                    section = "pw".to_string();
+                    (menu, arrange, redraw) = (true, true, true);
+                }
+            }
+            Event::UserEvent(Msg::Import(file)) => {
+                let done = std::fs::read_to_string(file)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| passwords::parse_csv(&t))
+                    .and_then(|list| {
+                        let count = list.len();
+                        passwords::add(list).map(|_| format!("Imported {count} passwords. Delete the CSV file now."))
+                    });
+                let message = done.unwrap_or_else(|e| e);
+                let _ = proxy.send_event(Msg::Notice(message));
+                let _ = proxy.send_event(Msg::Command("pwlist".into()));
+            }
+            Event::UserEvent(Msg::Folder(dir)) => {
+                cfg = load_cfg();
+                cfg["dlfolder"] = dir.display().to_string().into();
+                store(&cfg);
+                #[cfg(windows)]
+                for (_, view) in &views {
+                    if let Err(e) = apply(view, &cfg) {
+                        eprintln!("could not apply setting: {e}");
+                    }
+                }
+                redraw = true;
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Msg::Install(url, title, icons)) => {
+                // Downloading the icon takes a moment, so it gets its own thread.
+                std::thread::spawn(move || {
+                    if let Err(e) = install_app(&url, &title, &icons) {
+                        rfd::MessageDialog::new().set_title("Rusty").set_description(format!("Could not install the app: {e}")).show();
+                    }
+                });
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Msg::ExtPicked(dir)) => match import_extension(&dir) {
+                Ok((folder, fresh)) => {
+                    if let Some((_, p)) = views.last() {
+                        if let Err(e) = profile(p).and_then(|pr| add_extension(&pr, folder, fresh, &proxy)) {
+                            let _ = proxy.send_event(Msg::Notice(format!("Could not load the extension: {e}")));
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = proxy.send_event(Msg::Notice(e));
+                }
+            },
+            Event::UserEvent(Msg::ExtLoaded(id, folder)) => {
+                cfg = load_cfg();
+                cfg["extfolders"][id.as_str()] = folder.display().to_string().into();
+                store(&cfg);
+                let _ = proxy.send_event(Msg::Command("extlist".into()));
+            }
+            Event::UserEvent(Msg::ExtState(id, on)) => {
+                cfg = load_cfg();
+                let mut off = cfg["extoff"].as_array().cloned().unwrap_or_default();
+                off.retain(|x| *x != id.as_str());
+                if !on {
+                    off.push(id.into());
+                }
+                cfg["extoff"] = off.into();
+                store(&cfg);
+                let _ = proxy.send_event(Msg::Command("extlist".into()));
+            }
+            Event::UserEvent(Msg::ExtRemoved(id)) => {
+                cfg = load_cfg();
+                if let Some(folder) = cfg["extfolders"][id.as_str()].as_str().map(std::path::PathBuf::from) {
+                    // Only ever delete a folder that sits directly inside our own.
+                    if folder.parent() == extensions_dir().as_deref() {
+                        if let Err(e) = std::fs::remove_dir_all(&folder) {
+                            eprintln!("could not delete extension: {e}");
+                        }
+                    }
+                }
+                if let Some(map) = cfg["extfolders"].as_object_mut() {
+                    map.remove(&id);
+                }
+                store(&cfg);
+                let _ = proxy.send_event(Msg::Command("extlist".into()));
+            }
+            Event::UserEvent(Msg::Extensions(list)) if tabs[active].url == "rusty:settings" => {
+                let list: Vec<Value> = list
+                    .into_iter()
+                    .map(|(id, name, on)| {
+                        let page = cfg["extfolders"][id.as_str()].as_str().and_then(extension_page);
+                        serde_json::json!({ "id": id, "name": name, "on": on, "page": page })
+                    })
+                    .collect();
+                if let Some((_, p)) = views.last() {
+                    result = p.evaluate_script(&format!("showExtensions({})", Value::from(list)));
+                }
+            }
+            Event::UserEvent(Msg::Notice(message)) if tabs[active].url == "rusty:settings" => {
+                if let Some((_, p)) = views.last() {
+                    result = p.evaluate_script(&format!("notice({})", serde_json::json!(message)));
+                }
+            }
+            Event::UserEvent(Msg::Open(url)) => {
+                tabs.push(Tab::new(next_id, &url));
+                next_id += 1;
+                active = tabs.len() - 1;
+                switch = true;
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } if window_id == window.id() => arrange = true,
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(_), .. } if window_id == window.id() && menu => (menu, arrange) = (false, true),
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => (menu, arrange) = (false, true),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                finish(&tabs, active);
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+
+        if switch {
+            menu = false;
+            let id = tabs[active].id;
+            if let Some(i) = views.iter().position(|v| v.0 == id) {
+                let view = views.remove(i);
+                views.push(view);
+            } else {
+                match open_page(&window, &proxy, &tabs[active], &cfg) {
+                    Ok(p) => views.push((id, p)),
+                    Err(e) => result = Err(e),
+                }
+            }
+            arrange = true;
+            redraw = true;
+        }
+        if arrange {
+            // Unload the oldest tabs, but never the one on screen or one playing sound.
+            let mut keep = text(&cfg, "keep", "2").parse().unwrap_or(2).max(1);
+            if views.iter().any(|v| playing(&v.1)) {
+                keep = 1;
+            }
+            // Closing a page could cancel its download.
+            if downloads.iter().any(|d| d.5 == 0) {
+                keep = usize::MAX;
+            }
+            let mut spare = views.len().saturating_sub(keep);
+            views.retain(|(id, view)| {
+                if spare == 0 || *id == tabs[active].id || playing(view) {
+                    return true;
+                }
+                spare -= 1;
+                false
+            });
+            let saver = text(&cfg, "saver", "on") == "on";
+            let size = window.inner_size();
+            let shown = size.width > 0 && size.height > 0;
+            let (top, mut rest) = layout(&window);
+            if full {
+                rest.position = dpi::LogicalPosition::new(0.0, 0.0).into();
+                rest.size = size.to_logical::<f64>(window.scale_factor()).into();
+            }
+            result = result.and(toolbar.set_visible(shown && !full)).and(toolbar.set_bounds(top));
+            let zoom = text(&cfg, "zoom", "1").parse().unwrap_or(1.0);
+            for (id, p) in views.iter().rev() {
+                let front = shown && *id == tabs[active].id;
+                // A background tab making sound stays "visible", parked off screen.
+                let parked = !front && *id != tabs[active].id && playing(p);
+                let _ = p.set_visible(front || parked);
+                if front {
+                    result = result.and(p.set_bounds(rest)).and(p.zoom(zoom));
+                }
+                if parked {
+                    let mut away = rest;
+                    away.position = dpi::LogicalPosition::new(-20000.0, 0.0).into();
+                    result = result.and(p.set_bounds(away));
+                    continue;
+                }
+                // Background tabs go to sleep. Showing one wakes it up again.
+                // The current tab is only asked to trim, so it keeps running when minimised.
+                #[cfg(windows)]
+                if saver && *id != tabs[active].id && !playing(p) {
+                    if let Err(e) = suspend(p) {
+                        eprintln!("could not put a tab to sleep: {e}");
+                    }
+                } else {
+                    let _ = p.set_memory_usage_level(if front { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low });
+                }
+            }
+            if popup.is_none() && shown {
+                match menu_window(&window, target, &proxy) {
+                    Ok(p) => popup = Some(p),
+                    Err(e) => eprintln!("could not open menu: {e}"),
+                }
+            }
+            menu &= shown;
+            if let Some((view, pop)) = &popup {
+                if menu {
+                    place(&window, pop);
+                    pop.set_visible(true);
+                    if section != "pw" {
+                        result = result.and(view.focus());
+                    } else if let Some((_, p)) = views.last() {
+                        // Leave the cursor in the login field.
+                        window.set_focus();
+                        result = result.and(p.focus());
+                    }
+                } else {
+                    pop.set_visible(false);
+                }
+            }
+        }
+        if redraw {
+            let titles: Vec<(u32, &str, &str, u8)> = tabs.iter().map(|t| (t.id, t.title.as_str(), t.url.as_str(), t.group)).collect();
+            let script = format!(
+                "render({}, {active}, {}, {cfg}, {menu}, {})",
+                serde_json::json!(titles),
+                serde_json::json!(tabs[active].url),
+                serde_json::json!(section)
+            );
+            let site = passwords::origin(&tabs[active].url);
+            let names: Vec<String> = passwords::load().unwrap_or_default().into_iter().filter(|l| Some(&l.0) == site.as_ref()).map(|l| l.1).collect();
+            let key = format!(";setKey({},{},{},{});{}", serde_json::json!(pending.as_ref().map(|l| &l.0)), serde_json::json!(names), serde_json::json!(pending.as_ref().map(|l| &l.1)), serde_json::json!(pending.as_ref().map(|l| &l.2)), dl_script(&downloads));
+            result = result.and(toolbar.evaluate_script(&format!("{script}{key}")));
+            if internal(&tabs[active].url).is_some() {
+                if let Some((_, p)) = views.last() {
+                    result = result.and(p.evaluate_script(&script));
+                    if tabs[active].url == "rusty:downloads" {
+                        result = result.and(p.evaluate_script(&format!("{};{}", files_script(&cfg), dl_script(&downloads))));
+                    }
+                }
+            }
+            if let Some((p, _)) = &popup {
+                result = result.and(p.evaluate_script(&format!("{script}{key}")));
+            }
+            window.set_title(&format!("{} - Rusty Browser", tabs[active].title));
+        }
+        let urls: Vec<&str> = tabs.iter().map(|t| t.url.as_str()).collect();
+        let now = format!("{active} {urls:?}");
+        if redraw && now != last {
+            save(&tabs, active);
+            last = now;
+        }
+        if let Err(e) = result {
+            eprintln!("webview error: {e}");
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(to_url("HTTPS://a.com", "s=").unwrap(), "HTTPS://a.com");
+        assert_eq!(to_url("192.168.1.1", "s=").unwrap(), "http://192.168.1.1");
+        assert_eq!(to_url("localhost:3000/x", "s=").unwrap(), "http://localhost:3000/x");
+        assert_eq!(to_url("localhost.run", "s=").unwrap(), "https://localhost.run");
+        assert!(to_url("two words", "s=").unwrap().ends_with("two%20words"));
+    }
+
+    #[test]
+    fn app_shortcuts() {
+        assert!(app_url("https://a.com/x?y=1&z=%20"));
+        assert!(!app_url("https://a.com/\" --private"));
+        assert!(!app_url("file:///c:/x"));
+        assert_eq!(app_name("A/B: c?."), "A B  c");
+        assert_eq!(app_name("..."), "Web app");
+    }
+
+    #[test]
+    fn session_round_trip() {
+        let tabs = vec![Tab::new(0, ""), Tab::new(1, "https://a.com")];
+        let text = encode(&tabs, 1);
+        let (back, active) = decode(&text);
+        assert_eq!((encode(&back, active), active), (text, 1));
+        assert_eq!(decode("junk").0.len(), 1);
+    }
+}
