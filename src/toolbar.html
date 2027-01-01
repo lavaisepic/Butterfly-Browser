@@ -8,27 +8,40 @@
   /* Tab strip */
   #tabs { display:flex; align-items:flex-end; gap:2px; height:36px; padding-left:8px; background:var(--frame); }
   .tab { display:flex; align-items:center; flex:0 1 210px; max-width:210px; min-width:0; height:30px; padding-right:4px; overflow:hidden; border-radius:var(--r) var(--r) 0 0; box-shadow:inset 0 -3px 0 var(--g,transparent);
-    animation:open .24s cubic-bezier(.16,1,.3,1); transition:max-width .22s cubic-bezier(.16,1,.3,1), opacity .15s, background .15s; }
+    animation:open .24s cubic-bezier(.16,1,.3,1); transition:background .15s; }
   .tab:hover { background:var(--hover); }
   .tab.on { background:var(--base); }
-  .tab.gone { flex-basis:0; max-width:0; margin-right:-2px; padding:0; opacity:0; pointer-events:none; }
-  .tab.gone > * { margin:0; }
+  .tab.gone { pointer-events:none; }
   @keyframes open { from { max-width:0; opacity:0; } }
   .logo { width:16px; height:16px; margin-left:10px; flex:none; }
   .tab .name { display:block; flex:1; min-width:0; height:28px; padding:0 8px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; }
   .tab .name:hover { background:none; }
   .tab button:last-child, .add { min-width:24px; height:24px; padding:0; }
   .add { width:28px; height:28px; margin-bottom:1px; }
+  .tab .snd { min-width:22px; height:22px; margin-right:2px; padding:0; }
+  .tab .snd svg { width:14px; height:14px; }
   .win { display:flex; align-self:flex-start; margin-left:auto; }
   #tabs .win button { width:44px; border-radius:0; }
   #tabs .win button:last-child:hover { background:#c42b1c; color:#fff; }
 
+  .tab { touch-action:none; }
+  #tabs.sorting .tab:not(.drag) { transition:transform .15s; }
+  .tab.drag { position:relative; z-index:2; background:var(--base); box-shadow:var(--shadow),inset 0 -3px 0 var(--g,transparent); transition:none; }
+  #suggest { position:fixed; z-index:9; padding:4px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); }
+  #suggest button { display:flex; width:100%; justify-content:flex-start; overflow:hidden; white-space:nowrap; }
+  #suggest button.on { background:var(--tint); }
+  #suggest span { overflow:hidden; text-overflow:ellipsis; }
+  #suggest small { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; text-align:left; }
+
   /* Address row and bookmarks bar */
   nav { display:flex; align-items:center; gap:4px; height:48px; padding:0 8px; }
   nav button { width:var(--h); padding:0; }
-  form { flex:1; margin:0 4px; }
+  nav button:disabled { background:none; }
+  form { position:relative; flex:1; margin:0 4px; }
   #url { width:100%; padding:0 12px; }
-  nav #store, nav #key { width:auto; padding:0 10px; background:var(--tint); color:var(--accent); font-weight:500; }
+  nav #info { position:absolute; top:3px; left:3px; width:26px; min-width:26px; height:26px; }
+  #info:not([hidden]) + #url { padding-left:36px; }
+  nav #key { width:auto; padding:0 10px; background:var(--tint); color:var(--accent); font-weight:500; }
   #star.on { color:var(--accent); }
   #star.on svg { fill:currentColor; }
   #arc { stroke:var(--accent); }
@@ -70,7 +83,21 @@
   #marks:empty::after { content:"Press ☆ to save a page here."; display:block; padding:8px; color:var(--muted); }
 
   /* Downloads and password popups */
-  #menu #dlbox, #menu #pwbox { padding:4px 8px; }
+  #menu #dlbox, #menu #pwbox, #menu #sitebox { padding:4px 8px; }
+  .popup #menu.left { transform-origin:top left; }
+  .site { display:flex; align-items:center; gap:12px; min-height:48px; padding:6px 0; }
+  .site > div { flex:1; min-width:0; }
+  .site b, .site small { display:block; }
+
+  /* Right-click menu */
+  .cm { position:fixed; width:260px; max-height:calc(100vh - 28px); overflow:auto; padding:4px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); box-shadow:var(--shadow); animation:pop .14s cubic-bezier(.16,1,.3,1) both; }
+  .cm.child { width:240px; }
+  .cm button { display:flex; height:30px; gap:16px; }
+  .cm button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .cm button small { white-space:nowrap; }
+  .cm button.open { background:var(--tint); }
+  .cm button:disabled:hover { background:none; }
+  .cm hr { height:1px; margin:4px; border:0; background:var(--line); }
   .head, .field, .dl, .btns { display:flex; align-items:center; gap:10px; }
   .head { padding-bottom:8px; }
   .head b { flex:1; font-size:15px; font-weight:600; }
@@ -90,6 +117,29 @@
   #pwbox > .row { padding:0 8px; }
   .more { display:flex; justify-content:space-between; width:100%; margin-top:4px; padding:0 8px; }
 
+  /* Extensions: the pinned ones, and the panel behind the puzzle piece */
+  #pins { display:flex; gap:4px; }
+  .xi { width:18px; height:18px; flex:none; }
+  #extbox section { margin-bottom:8px; padding:4px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); }
+  #extbox .head { padding:4px 4px 8px 8px; }
+  #extbox h3 { margin:6px 8px 0; }
+  #extbox small { display:block; margin:0 8px 4px; }
+  .ext { display:flex; align-items:center; gap:2px; }
+  .ext .row { flex:1; min-width:0; justify-content:flex-start; gap:10px; }
+  .ext .row span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .ext .pinned { color:var(--accent); }
+  .acts { display:flex; gap:8px; padding:4px 8px 6px 36px; }
+  #extbox .manage { justify-content:flex-start; gap:10px; }
+
+  /* "Add to Rusty?" */
+  #menu #addbox { padding:8px 10px 2px; }
+  #addbox .head { align-items:flex-start; }
+  #addbox .head .xi, #addbox .head > span svg { width:32px; height:32px; }
+  #addbox ul { margin:6px 0 10px; padding-left:18px; }
+  #addbox small { display:block; }
+  #addbox .btns { justify-content:flex-end; margin-top:14px; }
+  #addbox .btns button:first-child { margin:0; }
+
   /* History and downloads pages: same column, title, search field and card as Settings */
   #page { height:100vh; overflow:auto; padding:32px max(24px,calc(50% - 340px)); animation:rise .24s cubic-bezier(.16,1,.3,1); }
   @keyframes rise { from { opacity:0; transform:translateY(8px); } }
@@ -107,20 +157,35 @@
   .file .name { display:block; max-width:100%; height:auto; padding:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--accent); font-weight:600; text-decoration:underline; }
   .file small { display:block; }
   #running:not(:empty) + #files > small:only-child { display:none; }
+  .vtabs body, .vtabs nav, .vtabs #bar { background:var(--frame); }
+  .vtabs #tabs { position:fixed; inset:0 auto 0 0; width:220px; height:auto; box-sizing:border-box; flex-direction:column; align-items:stretch; gap:4px; padding:12px 10px; overflow-y:auto; }
+  .vtabs .tab { flex:0 0 36px; height:36px; max-width:none; border-radius:10px; box-shadow:inset 3px 0 0 var(--g,transparent); }
+  .vtabs .tab.on { box-shadow:var(--shadow), inset 3px 0 0 var(--g,transparent); font-weight:500; }
+  .vtabs .tab:not(.on):not(:hover) .x { visibility:hidden; }
+  .vtabs #tabs .add { display:flex; flex:0 0 36px; align-items:center; gap:8px; width:100%; height:36px; padding:0 10px; border-radius:10px; opacity:.75; }
+  .vtabs #tabs .add::after { content:"New tab"; }
+  .vtabs nav { height:52px; margin-left:220px; padding:0 144px 0 8px; }
+  .vtabs nav input { height:36px; border-radius:10px; }
+  .vtabs #bar { margin-left:220px; }
+  .vtabs #tabs .win { position:fixed; top:10px; right:0; }
+  .vtabs #tabs .win button { height:32px; }
 </style>
 <div id="tabs"></div>
 <nav>
-  <button title="Back" onclick="send('back')" data-i="back"></button>
-  <button title="Forward" onclick="send('forward')" data-i="forward"></button>
-  <button title="Reload" onclick="send('reload')" data-i="reload"></button>
+  <button id="back" title="Back" onclick="send('back')" data-i="back" disabled></button>
+  <button id="forward" title="Forward" onclick="send('forward')" data-i="forward" disabled></button>
+  <button id="reload" title="Reload" onclick="send('reload')" data-i="reload" disabled></button>
   <button title="Home" onclick="send('home')" data-i="home"></button>
-  <form><input id="url" placeholder="Search or enter address" spellcheck="false" autocomplete="off"></form>
-  <button id="store" class="pill" title="Add this extension" hidden>Add to Rusty</button><button id="dl" title="Downloads"><svg viewBox="0 0 24 24"><g id="ring" hidden><circle cx="12" cy="12" r="10" opacity=".25"/><circle id="arc" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 12 12)"/></g><path id="arrow" d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></button><button id="key" hidden></button><button id="keyno" title="Don't save" hidden>×</button>
+  <form><button type="button" id="info" title="Site information" data-i="tune" hidden></button><input id="url" placeholder="Search or enter address" spellcheck="false" autocomplete="off"></form>
+  <span id="finder" hidden><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="fq" placeholder="Find on page" spellcheck="false"><small id="fn"></small><button title="Previous">↑</button><button title="Next">↓</button><button title="Close">×</button></span>
+  <button id="dl" title="Downloads"><svg viewBox="0 0 24 24"><g id="ring" hidden><circle cx="12" cy="12" r="10" opacity=".25"/><circle id="arc" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 12 12)"/></g><path id="arrow" d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></button><button id="key" hidden></button><button id="keyno" title="Don't save" hidden>×</button>
   <button id="star" title="Bookmark this page" data-i="star"></button>
+  <span id="pins"></span><button id="ext" title="Extensions" data-i="puzzle" hidden></button>
   <button id="dots" title="Menu" onclick="send('menu')" data-i="menu"></button>
 </nav>
 <div id="bar" hidden></div>
-<div id="menu" hidden><section id="dlbox" hidden></section><section id="pwbox" hidden></section><div id="main"><div class="tiles"><button data-c="new"><b data-i="plus"></b>New tab</button><button data-c="newwin"><b data-i="window"></b>New window</button><button data-c="private"><b data-i="private"></b>Private</button></div><section>
+<div id="suggest" hidden></div>
+<div id="menu" hidden><section id="dlbox" hidden></section><section id="pwbox" hidden></section><section id="sitebox" hidden></section><div id="extbox" hidden></div><div id="addbox" hidden></div><div id="main"><div class="tiles"><button data-c="new"><b data-i="plus"></b>New tab</button><button data-c="newwin"><b data-i="window"></b>New window</button><button data-c="private"><b data-i="private"></b>Private</button></div><section>
 <button class="row" data-sub="pass"><b data-i="key">Passwords and autofill</b><small>›</small></button><button class="row" data-sub="hist"><b data-i="history">History</b><small>›</small></button><button class="row" data-c="show:downloads"><b data-i="download">Downloads</b><small>Ctrl+J</small></button><button class="row" data-sub="marks"><b data-i="star">Bookmarks</b><small>›</small></button><button class="row" data-sub="groups"><b data-i="grid">Tab groups</b><small>›</small></button><button class="row" data-sub="ext"><b data-i="puzzle">Extensions</b><small>›</small></button><button class="row" data-c="show:clear"><b data-i="trash">Delete browsing data</b><small>Ctrl+Shift+Del</small></button>
 </section><section class="zoom"><b data-i="search">Zoom</b><button id="out">−</button><span id="level"></span><button id="in">+</button><i></i><button title="Full screen" data-c="full" data-i="full"></button></section><section>
 <button class="row" data-c="print"><b data-i="print">Print</b><small>Ctrl+P</small></button><button class="row" id="translate"><b data-i="globe">Translate</b></button><button class="row" data-sub="find"><b data-i="search">Find and edit</b><small>›</small></button><button class="row" data-sub="share"><b data-i="copy">Save and share</b><small>›</small></button><button class="row" data-sub="tools"><b data-i="code">More tools</b><small>›</small></button>
@@ -141,7 +206,7 @@
 <script>
   const input = document.getElementById('url'), strip = document.getElementById('tabs');
   const send = m => window.ipc.postMessage(m);
-  const icons = {'link': 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', 'folder': 'M3 6h6l2 2h10v11H3z', 'file': 'M6 3h8l4 4v14H6zM14 3v4h4', 'eye': 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'open': 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', 'back': 'M19 12H5M11 18l-6-6 6-6', 'forward': 'M5 12h14M13 6l6 6-6 6', 'reload': 'M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7', 'home': 'M3 11l9-8 9 8M5 10v10h14V10', 'star': 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', 'menu': 'M12 5h.01M12 12h.01M12 19h.01', 'plus': 'M12 5v14M5 12h14', 'x': 'M6 6l12 12M18 6L6 18', 'min': 'M5 12h14', 'max': 'M6 6h12v12H6z', 'window': 'M3 5h18v14H3zM3 9h18', 'private': 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', 'history': 'M12 7v5l3 2M3 12a9 9 0 1 0 9-9 9 9 0 0 0-7 3.5M4 3v4h4', 'download': 'M12 4v11M7 10l5 5 5-5M5 20h14', 'puzzle': 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM16.5 3v8M12.5 7h8', 'full': 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', 'print': 'M7 9V3h10v6M7 17H3V9h18v8h-4M7 14h10v7H7z', 'copy': 'M9 9h11v11H9zM5 15H4V4h11v1', 'code': 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'globe': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18', 'key':'M10.63 9.68L21.18 9.68L23.50 12.00L21.65 13.97L19.97 12.52L18.46 14.09L17.01 12.64L15.51 14.09L14.06 12.64L12.67 14.14L10.70 14.14A5.33 5.33 0 1 1 10.63 9.68zM2.04 12.00a1.65 1.65 0 1 0 3.30 0a1.65 1.65 0 1 0 -3.30 0z','grid':'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z','trash':'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13','search':'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5','help':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01','gear': 'M4 7h10M18 7h2M14 5v4h4V5zM4 17h2M10 17h10M6 15v4h4v-4z', 'power': 'M12 3v9M7 6a8 8 0 1 0 10 0', 'user':'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-4 4-6 8-6s7 2 8 6', 'gauge':'M4 18a9 9 0 1 1 16 0M12 14l4-4', 'spark':'M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM18 3v4M16 5h4', 'palette':'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.500 3-4 0-5-4-9-9-9zM7.500 11h.01M10 7.500h.01M15 7.500h.01', 'lang':'M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 9c2 3 4 5 7 6M12 21l4.500-10 4.500 10M14 17h5', 'access':'M12 4h.01M5 8l7 1 7-1M12 9v5l-3 7M12 14l3 7', 'wrench':'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', 'reset':'M4 12a8 8 0 1 0 3-6.200M7 2v4h4', 'info':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01'};
+  const icons = {'sound': 'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11', 'muted': 'M4 9v6h4l5 4V5L8 9zM16.5 9.5l5 5M21.5 9.5l-5 5', 'tune': 'M4 8h9M19 8h1M16 5a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM4 16h1M11 16h9M8 13a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'lock': 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', 'cookie': 'M12 3a9 9 0 1 0 9 9 4 4 0 0 1-4-4 4 4 0 0 1-5-5zM9 9.5h.01M8 15h.01M14 14.5h.01', 'link': 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', 'folder': 'M3 6h6l2 2h10v11H3z', 'file': 'M6 3h8l4 4v14H6zM14 3v4h4', 'eye': 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'open': 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', 'back': 'M19 12H5M11 18l-6-6 6-6', 'forward': 'M5 12h14M13 6l6 6-6 6', 'reload': 'M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7', 'home': 'M3 11l9-8 9 8M5 10v10h14V10', 'star': 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', 'menu': 'M12 5h.01M12 12h.01M12 19h.01', 'plus': 'M12 5v14M5 12h14', 'x': 'M6 6l12 12M18 6L6 18', 'min': 'M5 12h14', 'max': 'M6 6h12v12H6z', 'window': 'M3 5h18v14H3zM3 9h18', 'private': 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', 'history': 'M12 7v5l3 2M3 12a9 9 0 1 0 9-9 9 9 0 0 0-7 3.5M4 3v4h4', 'download': 'M12 4v11M7 10l5 5 5-5M5 20h14', 'pin': 'M9 4h6l-1 6 3 4H7l3-4zM12 14v7', 'unpin': 'M9 4h6l-1 6 3 4H7l3-4zM12 14v7M4 4l16 16', 'puzzle': 'M9 6a2.5 2.5 0 0 1 5 0h4v5a2.5 2.5 0 0 1 0 5v4h-4.500a2 2 0 0 0-4 0H5v-4.500a2 2 0 0 0 0-4V6z', 'full': 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', 'print': 'M7 9V3h10v6M7 17H3V9h18v8h-4M7 14h10v7H7z', 'copy': 'M9 9h11v11H9zM5 15H4V4h11v1', 'code': 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'globe': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18', 'key':'M10.63 9.68L21.18 9.68L23.50 12.00L21.65 13.97L19.97 12.52L18.46 14.09L17.01 12.64L15.51 14.09L14.06 12.64L12.67 14.14L10.70 14.14A5.33 5.33 0 1 1 10.63 9.68zM2.04 12.00a1.65 1.65 0 1 0 3.30 0a1.65 1.65 0 1 0 -3.30 0z','grid':'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z','trash':'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13','search':'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5','help':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01','gear': 'M4 7h10M18 7h2M14 5v4h4V5zM4 17h2M10 17h10M6 15v4h4v-4z', 'power': 'M12 3v9M7 6a8 8 0 1 0 10 0', 'user':'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-4 4-6 8-6s7 2 8 6', 'gauge':'M4 18a9 9 0 1 1 16 0M12 14l4-4', 'spark':'M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM18 3v4M16 5h4', 'palette':'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.500 3-4 0-5-4-9-9-9zM7.500 11h.01M10 7.500h.01M15 7.500h.01', 'lang':'M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 9c2 3 4 5 7 6M12 21l4.500-10 4.500 10M14 17h5', 'access':'M12 4h.01M5 8l7 1 7-1M12 9v5l-3 7M12 14l3 7', 'wrench':'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', 'reset':'M4 12a8 8 0 1 0 3-6.200M7 2v4h4', 'info':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01'};
   const svg = n => `<svg class="${n === 'key' ? 'solid' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[n]}"/></svg>`;
   const iconise = (b, n) => { b.insertAdjacentHTML('afterbegin', svg(n)); return b; };
   document.querySelectorAll('[data-i]').forEach(e => iconise(e, e.dataset.i));
@@ -155,7 +220,7 @@
   const els = new Map(), add = iconise(button('', 'New tab', 'new', 'add'), 'plus');
   const controls = document.createElement('div');
   controls.className = 'win';
-  controls.append(...[['min','Minimise','min'],['max','Maximise','max'],['x','Close','exit']].map(([i, t, m]) => iconise(button('', t, m, ''), i)));
+  controls.append(...[['min','Minimise','min'],['max','Maximise','max'],['x','Close','closewin']].map(([i, t, m]) => iconise(button('', t, m, ''), i)));
   strip.append(add, controls);
   const $ = id => document.getElementById(id);
   let here = '', zoom = 1, marks = [], lang = '';
@@ -176,14 +241,27 @@
       }));
   }
   $('q').oninput = drawHistory;
+  const fq = $('fq'), [prev, next, shut_] = $('finder').querySelectorAll('button');
+  const hop = d => fq.value && send('findstep:' + d + ',' + fq.value);
+  window.openFind = text => { $('finder').hidden = false; if (text) fq.value = text; fq.focus(); fq.select(); send('findin:' + fq.value); };
+  window.closeFind = () => { $('finder').hidden = true; $('fn').textContent = ''; };
+  window.found = ([at, of]) => { $('fn').textContent = fq.value ? at + '/' + of : ''; };
+  fq.oninput = () => send('findin:' + fq.value);
+  fq.onkeydown = e => {
+    if (e.key === 'Enter') hop(e.shiftKey ? -1 : 1);
+    if (e.key === 'Escape') { closeFind(); send('findend'); }
+  };
+  prev.onclick = () => hop(-1);
+  next.onclick = () => hop(1);
+  shut_.onclick = () => { closeFind(); send('findend'); };
   $('find').onkeydown = e => { if (e.key === 'Enter') send('find:' + e.target.value); };
   $('star').onclick = () => { const i = marks.findIndex(m => m[1] === here); send(i < 0 ? 'mark' : 'unmark:' + i); };
   if (window.PAGE) { document.documentElement.classList.add('settings'); $('page').hidden = false; $('p-' + PAGE).hidden = false; }
   if (window.POPUP) document.documentElement.classList.add('popup');
   addEventListener('keydown', e => { if (e.key === 'Escape') send('closemenu'); });
   if (!window.POPUP) addEventListener('mousedown', e => {
-    if (!e.target.closest('#dots, #dl, #key')) send('closemenu');
-    if (e.target === strip && e.button === 0) send(e.detail === 2 ? 'max' : 'drag');
+    if (!e.target.closest('#dots, #dl, #key, #info, #ext, #pins')) send('closemenu');
+    if ((e.target === strip || (window.V && (e.target === document.body || e.target.matches('nav')))) && e.button === 0) send(e.detail === 2 ? 'max' : 'drag');
   });
   // Submenus open beside the menu. A short delay lets the mouse cross other rows on the way there.
   let flyRow = null, flyTimer;
@@ -217,7 +295,7 @@
   });
   document.querySelectorAll('.sub').forEach(s => s.onmouseenter = () => clearTimeout(flyTimer));
   $('menu').onscroll = placeFly;
-  if (window.POPUP) addEventListener('mousedown', e => { if (!e.target.closest('#menu, .sub')) send('closemenu'); });
+  if (window.POPUP) addEventListener('mousedown', e => { if (!e.target.closest('#menu, .sub, .cm')) send('closemenu'); });
   function copy(value) {
     const t = document.createElement('textarea');
     t.value = value; document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
@@ -231,18 +309,29 @@
     const root = document.documentElement.style;
     root.colorScheme = cfg.theme || 'light dark';
     root.setProperty('--accent', cfg.accent || '#3a76e0');
-    $('menu').hidden = !(open && window.POPUP);
-    const panel = section === 'dl' || section === 'pw';
+    $('menu').hidden = !(open && window.POPUP) || section === 'ctx';
+    if (!open || section !== 'ctx') closeContext();
+    const panel = section === 'dl' || section === 'pw' || section === 'site' || section === 'ext' || section === 'add';
+    $('addbox').hidden = section !== 'add';
+    $('extbox').hidden = section !== 'ext';
+    if (!open || section !== 'ext') extOpen = '';
+    pins = cfg.extpins || [];
     $('main').hidden = panel;
     $('dlbox').hidden = section !== 'dl';
     $('pwbox').hidden = section !== 'pw';
+    $('sitebox').hidden = section !== 'site';
+    $('menu').classList.toggle('left', section === 'site' || section === 'add');
+    $('info').hidden = !/^https?:/.test(url);
+    drawSite(url, cfg, open && window.POPUP && section === 'site');
     if (!open || panel) fly(null);
     here = url;
+    suggesting = cfg.suggest !== 'off';
     zoom = Number(cfg.zoom) || 1;
     marks = cfg.marks || [];
     lang = cfg.lang || '';
-    $('store').hidden = !/^https:\/\/chromewebstore\.google\.com\/detail\/.*[a-p]{32}/.test(url);
     $('bar').hidden = cfg.bookbar !== 'on';
+    window.V = !window.POPUP && !window.PAGE && cfg.vtabs === 'on';
+    document.documentElement.classList.toggle('vtabs', window.V);
     $('bar').replaceChildren(...marks.map(([t, u]) => button(t || u, u, 'go:' + u, '')));
     const web = !!url && !url.startsWith('rusty:'), saved = web && marks.some(m => m[1] === url);
     $('star').classList.toggle('on', saved);
@@ -276,38 +365,59 @@
     const ids = new Set(titles.map(t => String(t[0])));
     for (const [id, el] of els) if (!ids.has(id)) {
       els.delete(id);
-      el.classList.add('gone');
-      setTimeout(() => el.remove(), 180);
+      shut(el);
     }
-    titles.forEach(([id, title, link, group], i) => {
+    const before = new Map([...els.values()].map(e => [e, e.offsetLeft]));
+    let last = null;
+    titles.forEach(([id, title, link, group, sound], i) => {
       let el = els.get(String(id));
       if (!el) {
         el = document.createElement('div');
         const name = button('', '', '', 'name'), close = iconise(button('', 'Close tab', '', 'x'), 'x');
         name.onclick = () => send('sel:' + el.dataset.i);
+        const speaker = button('', '', '', 'snd');
+        speaker.onclick = () => send('sound:' + el.dataset.id);
         close.onclick = () => send('close:' + el.dataset.i);
         const logo = document.createElement('img');
         logo.className = 'logo';
         logo.alt = '';
+        logo.draggable = false;
+        el.onpointerdown = e => drag(el, e);
+        el.onanimationend = () => { el.style.animation = 'none'; };
         logo.onerror = () => { logo.src = blank; };
-        el.append(logo, name, close);
+        el.append(logo, name, speaker, close);
         els.set(String(id), el);
-        strip.insertBefore(el, add);
       }
+      // Keep the strip in the same order as the tabs.
+      let want = last ? last.nextSibling : strip.firstChild;
+      while (want?.classList.contains('gone')) want = want.nextSibling;
+      if (el !== want) strip.insertBefore(el, want);
+      last = el;
       el.dataset.i = i;
+      el.dataset.id = id;
       el.dataset.g = group;
       el.classList.add('tab');
       el.classList.toggle('on', i === active);
       el.children[1].textContent = el.children[1].title = title;
+      const speaker = el.children[2];
+      if (speaker.dataset.s !== String(sound)) {
+        speaker.dataset.s = sound;
+        speaker.hidden = !sound;
+        speaker.innerHTML = sound ? svg(sound === 2 ? 'muted' : 'sound') : '';
+        speaker.title = sound === 2 ? 'Unmute tab' : 'Mute tab';
+      }
       // The site's own icon; changed only when the site does, so it never flickers.
       const icon = link.startsWith('rusty:') ? 'data:image/svg+xml,' + encodeURIComponent(svg('gear').replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="gray" stroke-width="2"')) : /^https?:/.test(link) ? new URL('/favicon.ico', link).href : blank;
       if (el.dataset.icon !== icon) el.firstChild.src = el.dataset.icon = icon;
     });
+    // Tabs that changed places slide there.
+    for (const [el, was] of before) if (el.isConnected && !el.classList.contains('drag') && el.offsetLeft !== was) slide(el, was - el.offsetLeft);
     if (document.activeElement !== input) input.value = url.startsWith('rusty:') ? '' : url;
   };
+  window.setNav = (...can) => ['back', 'forward', 'reload'].forEach((id, i) => { $(id).disabled = !can[i]; });
   $('key').onclick = () => send('panel:pw');
+  $('info').onclick = () => send('panel:site');
   $('dl').onclick = () => send('panel:dl');
-  $('store').onclick = () => send('addstore:' + here);
   const make = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls || ''; e.textContent = text || ''; return e; };
   const icon = name => { const e = make('span'); e.innerHTML = svg(name); return e; };
   const head = (name, title) => {
@@ -317,6 +427,188 @@
     return h;
   };
   const more = (text, msg) => { const b = button(text, '', msg, 'more'); b.append(icon('open')); return b; };
+  // What the button at the start of the address bar opens.
+  let siteState = '';
+  function drawSite(url, cfg, open) {
+    if (!open || !/^https?:/.test(url)) { siteState = ''; return; }
+    const at = new URL(url), all = cfg.mute === 'on', off = all || (cfg.mutedsites || []).includes(at.origin);
+    // Rebuild only on a change, so "Confirm" isn't lost to a redraw.
+    const state = JSON.stringify([at.origin, all, off]);
+    if (state === siteState) return;
+    siteState = state;
+    const line = (name, title, note, control) => {
+      const row = make('div', 'site'), words = make('div');
+      words.append(make('b', '', title), make('small', '', note));
+      row.append(icon(name), words);
+      if (control) row.append(control);
+      return row;
+    };
+    const toggle = make('input', 'sw');
+    toggle.type = 'checkbox';
+    toggle.checked = !off;
+    toggle.disabled = all;
+    toggle.setAttribute('aria-label', 'Sound');
+    toggle.onchange = () => send('sitemute');
+    const wipe = button('Delete', '', '', 'btn');
+    wipe.onclick = () => {
+      if (wipe.textContent === 'Delete') wipe.textContent = 'Confirm';
+      else send('sitedata');
+    };
+    const secure = at.protocol === 'https:';
+    $('sitebox').replaceChildren(head('', at.hostname.replace(/^www\./, '')),
+      line('lock', secure ? 'Connection is secure' : 'Connection is not secure', secure ? 'What you send here is encrypted' : "Don't enter passwords or card details"),
+      line(off ? 'muted' : 'sound', 'Sound', all ? 'All sites are muted in Settings' : off ? 'Muted' : 'Automatic (default)', toggle),
+      line('cookie', 'Cookies and site data', 'Deleting signs you out', wipe),
+      more('Site settings', 'show:settings'));
+  }
+  // Extensions. Rust says what is installed; null in private windows.
+  let pins = [], exts = null, extOpen = '', extState = '';
+  // Does a manifest's site pattern cover this address?
+  const reads = (pattern, at) => {
+    if (pattern === '<all_urls>') return true;
+    const m = /^(\*|https?):\/\/([^/]*)\//.exec(pattern);
+    if (!m || (m[1] !== '*' && m[1] + ':' !== at.protocol)) return false;
+    const host = m[2].replace(/:.*$/, '');
+    return host === '*' || host === at.hostname || (host.startsWith('*.') && (at.hostname === host.slice(2) || at.hostname.endsWith(host.slice(1))));
+  };
+  const picture = x => {
+    if (!x.icon) return icon('puzzle');
+    const img = make('img', 'xi');
+    img.src = x.icon;
+    img.alt = '';
+    return img;
+  };
+  const openExt = x => send(x.page && x.on ? 'open:chrome-extension://' + x.id + '/' + x.page : 'panel:ext');
+  window.setExtensions = list => { exts = list; drawExtensions(); };
+  function drawExtensions() {
+    // No button until something is installed.
+    $('ext').hidden = !exts?.length;
+    const at = /^https?:/.test(here) ? new URL(here) : null;
+    // Rebuild only on a change, so "Confirm" isn't lost to a redraw.
+    const state = JSON.stringify([exts, pins, at?.origin, extOpen]);
+    if (state === extState) return;
+    extState = state;
+    const list = exts || [];
+    $('pins').replaceChildren(...list.filter(x => x.on && pins.includes(x.id)).map(x => {
+      const b = button('', x.name, '', '');
+      b.onclick = () => openExt(x);
+      b.append(picture(x));
+      return b;
+    }));
+    const row = x => {
+      const line = make('div', 'ext'), name = button('', x.name, '', 'row'), pinned = pins.includes(x.id);
+      const expand = () => { extOpen = extOpen === x.id ? '' : x.id; drawExtensions(); };
+      name.onclick = () => x.page && x.on ? openExt(x) : expand();
+      name.append(picture(x), make('span', '', x.name));
+      const dots = iconise(button('', 'More', '', ''), 'menu');
+      dots.onclick = expand;
+      line.append(name, iconise(button('', pinned ? 'Unpin' : 'Pin to toolbar', 'extpin:' + x.id, pinned ? 'pinned' : ''), pinned ? 'pin' : 'unpin'), dots);
+      if (extOpen !== x.id) return [line];
+      const acts = make('div', 'acts'), remove = button('Remove', '', '', 'btn');
+      remove.onclick = () => {
+        if (remove.textContent === 'Remove') remove.textContent = 'Confirm';
+        else send('extremove:' + x.id);
+      };
+      if (x.page && x.on) acts.append(button('Open', '', 'open:chrome-extension://' + x.id + '/' + x.page, 'btn'));
+      acts.append(button(x.on ? 'Turn off' : 'Turn on', '', 'exttoggle:' + x.id, 'btn'), remove);
+      return [line, acts];
+    };
+    const on = list.filter(x => x.on), can = x => x.sites.some(s => reads(s, at));
+    const groups = at ? [
+      ['Full access', 'These can see and change information on this site.', on.filter(can)],
+      ['No access needed', "These don't ask to see this site.", on.filter(x => !can(x))]
+    ] : [['Installed', '', on]];
+    groups.push(['Turned off', '', list.filter(x => !x.on)]);
+    const cards = groups.filter(g => g[2].length).map(([title, note, items]) => {
+      const card = make('section');
+      card.append(make('h3', '', title), ...(note ? [make('small', '', note)] : []), ...items.flatMap(row));
+      return card;
+    });
+    if (!cards.length) cards.push(make('small', '', 'No extensions yet'));
+    $('extbox').replaceChildren(head('puzzle', 'Extensions'), ...cards, iconise(button('Manage extensions', '', 'show:extensions', 'row manage'), 'gear'));
+  }
+  // The Web Store prompt: first a wait for the download, then what the extension can do.
+  const may = {
+    tabs: 'Read your browsing history', history: 'Read your browsing history', webNavigation: 'Read your browsing history',
+    downloads: 'Manage your downloads', bookmarks: 'Read and change your bookmarks', notifications: 'Display notifications',
+    clipboardRead: 'Read data you copy and paste', clipboardWrite: 'Change data you copy and paste', geolocation: 'Detect your location',
+    management: 'Manage your apps and extensions', nativeMessaging: 'Talk to other programs on your computer',
+    proxy: 'Change your network settings', privacy: 'Change your privacy settings'
+  };
+  let offerState = '';
+  window.setOffer = o => {
+    const state = JSON.stringify(o);
+    if (!o || state === offerState) return;
+    offerState = state;
+    const actions = make('div', 'btns'), cancel = button('Cancel', '', 'extno', 'btn'), body = [];
+    const title = o.error ? 'Could not add it' : o.folder ? 'Add “' + o.name + '” to Rusty?' : 'Add to Rusty';
+    if (o.error) body.push(make('p', '', o.error));
+    else if (!o.folder) body.push(make('p', '', 'Getting ' + o.name + '…'));
+    else {
+      const hosts = [...new Set(o.sites.map(s => s.split('/')[2]).filter(Boolean))];
+      const all = o.sites.some(s => s === '<all_urls>' || /^[^/]+\/\/\*\//.test(s));
+      const lines = all ? ['Read and change all your data on all websites']
+        : hosts.length ? ['Read and change your data on ' + hosts.slice(0, 4).join(', ') + (hosts.length > 4 ? ' and other sites' : '')] : [];
+      lines.push(...new Set((o.perms || []).map(p => may[p]).filter(Boolean)));
+      const list = make('ul');
+      list.append(...lines.map(t => make('li', '', t)));
+      body.push(...(lines.length ? [make('b', '', 'The extension can:'), list] : [make('p', '', 'It asks for no special access.')]), make('small', '', 'Only add extensions you trust.'));
+      actions.append(button('Add extension', '', 'extyes', 'btn primary'));
+    }
+    actions.append(cancel);
+    const top = make('div', 'head');
+    top.append(picture(o), make('b', '', title));
+    $('addbox').replaceChildren(top, ...body, actions);
+  };
+  $('ext').onclick = () => { send('panel:ext'); send('extlist'); };
+  // The right-click menu. Rust says what is in it; a pick goes back by number.
+  let ctxSeq = null, ctxAt = 0;
+  function closeContext() {
+    ctxSeq = null;
+    document.querySelectorAll('.cm').forEach(e => e.remove());
+  }
+  window.showContext = (seq, items, flipX, flipY) => {
+    if (seq === ctxSeq) return;
+    closeContext();
+    ctxSeq = seq;
+    ctxAt = Date.now();
+    $('menu').hidden = true;
+    let child = null;
+    const panel = (list, cls) => {
+      const box = make('div', 'cm ' + cls);
+      box.append(...list.map(item => {
+        if (!item) return make('hr');
+        const [label, keys, id, on, checked, sub] = item;
+        const b = button('', '', '', 'row');
+        b.disabled = !on;
+        b.append(make('span', '', (checked ? '✓ ' : '') + label.replace(/&(&?)/g, '$1')), make('small', '', sub.length ? '›' : keys));
+        const unfold = () => {
+          if (cls !== 'top') return;
+          child?.remove();
+          child = null;
+          box.querySelector('.open')?.classList.remove('open');
+          if (!sub.length) return;
+          b.classList.add('open');
+          child = panel(sub, 'child');
+          child.style[flipX ? 'right' : 'left'] = '278px';
+          document.body.append(child);
+          child.style.top = Math.max(6, Math.min(b.getBoundingClientRect().top - 5, innerHeight - child.offsetHeight - 22)) + 'px';
+        };
+        b.onmouseenter = unfold;
+        b.onclick = () => sub.length ? unfold() : send('ctx:' + seq + ':' + id);
+        return b;
+      }));
+      return box;
+    };
+    const top = panel(items, 'top');
+    top.style[flipX ? 'right' : 'left'] = '14px';
+    top.style[flipY ? 'bottom' : 'top'] = flipY ? '22px' : '6px';
+    document.body.append(top);
+  };
+  // Clicking another program closes it too.
+  addEventListener('blur', () => { if (ctxSeq !== null && Date.now() - ctxAt > 250) send('closemenu'); });
+  // The engine's menu belongs on text boxes here, not on the tabs and buttons.
+  addEventListener('contextmenu', e => { if (window.POPUP || (!window.PAGE && !e.target.closest('input'))) e.preventDefault(); });
   let keyState = '';
   window.setKey = (save, names, user, pass) => {
     $('key').hidden = !save && !names.length;
@@ -427,5 +719,156 @@
     if (!out.length) out.push(make('small', '', 'No downloads yet'));
     $('files').replaceChildren(...out);
   };
+  // A closed tab folds shut from the width it had; its neighbours follow the layout frame by frame.
+  function shut(el) {
+    const width = el.offsetWidth + 'px';
+    el.classList.add('gone');
+    if (document.documentElement.classList.contains('calm') || matchMedia('(prefers-reduced-motion:reduce)').matches) return el.remove();
+    el.style.animation = 'none';
+    // The icon and buttons fade first, so they aren't seen being squashed.
+    for (const part of el.children) part.animate({ opacity: 0 }, { duration: 90, fill: 'forwards' });
+    el.animate([
+      { flex: '0 0 ' + width, maxWidth: width },
+      { flex: '0 0 0px', maxWidth: '0px', paddingRight: '0px', marginRight: '-2px', opacity: 0 }
+    ], { duration: 200, easing: 'cubic-bezier(.2,0,0,1)', fill: 'forwards' }).onfinish = () => el.remove();
+  }
+  const slide = (el, from) => el.animate([{ transform: `translateX(${from}px)` }, { transform: 'none' }], { duration: 160, easing: 'ease-out' });
+  // While Rust is following the mouse, it says where the held tab goes.
+  window.hold = (id, x) => {
+    const el = els.get(String(id));
+    if (!el) return;
+    el.style.animation = 'none';
+    el.classList.add('drag');
+    const tabs = [...strip.querySelectorAll('.tab:not(.gone)')];
+    const shift = Math.max(tabs[0].offsetLeft - el.offsetLeft, Math.min(x - el.offsetWidth / 2 - el.offsetLeft, tabs.at(-1).offsetLeft - el.offsetLeft));
+    el.style.transform = `translateX(${shift}px)`;
+  };
+  window.release = () => strip.querySelectorAll('.drag').forEach(el => {
+    const at = el.getBoundingClientRect().left;
+    el.classList.remove('drag');
+    el.style.transform = '';
+    slide(el, at - el.getBoundingClientRect().left);
+  });
+
+  // Drag a tab along the strip to reorder it. Pulled off the strip, Rust takes over.
+  function drag(el, e) {
+    if (e.button !== 0 || e.target.closest('.x, .snd')) return;
+    const tabs = [...strip.querySelectorAll('.tab:not(.gone)')], from = tabs.indexOf(el);
+    const mids = tabs.map(t => (V ? t.offsetTop + t.offsetHeight / 2 : t.offsetLeft + t.offsetWidth / 2)), width = (V ? el.offsetHeight : el.offsetWidth) + 2;
+    let to = from, moved = false;
+    const P = V ? 'offsetTop' : 'offsetLeft', T = V ? 'translateY' : 'translateX';
+    const move = m => {
+      const dx = V ? m.clientY - e.clientY : m.clientX - e.clientX;
+      if (!moved) {
+        if (Math.abs(dx) < 6 && (V || Math.abs(m.clientY - e.clientY) < 24)) return;
+        moved = true;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add('drag');
+        strip.classList.add('sorting');
+      }
+      // A lone tab takes its window with it.
+      if (!V && (tabs.length === 1 || m.clientY > strip.offsetHeight + 24 || m.clientY < -24 || m.clientX < -24 || m.clientX > innerWidth + 24)) {
+        finish();
+        return send('detach:' + el.dataset.id);
+      }
+      const x = Math.max(tabs[0][P] - el[P], Math.min(dx, tabs.at(-1)[P] - el[P]));
+      // A neighbour gives way once the dragged tab covers half of it.
+      const at = mids[from] + x;
+      to = from + mids.filter((mid, i) => i > from && at > mid - width / 2).length - mids.filter((mid, i) => i < from && at < mid + width / 2).length;
+      el.style.transform = `${T}(${x}px)`;
+      tabs.forEach((t, i) => {
+        if (t !== el) t.style.transform = i > from && i <= to ? `${T}(${-width}px)` : i < from && i >= to ? `${T}(${width}px)` : '';
+      });
+    };
+    const finish = () => {
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', end);
+      removeEventListener('pointercancel', end);
+      strip.classList.remove('sorting');
+      el.classList.remove('drag');
+      tabs.forEach(t => t.style.transform = '');
+    };
+    const end = u => {
+      const at = el.getBoundingClientRect().left;
+      finish();
+      if (!moved || u.type === 'pointercancel') return;
+      if (to !== from) strip.insertBefore(el, to > from ? tabs[to].nextSibling : tabs[to]);
+      slide(el, at - el.getBoundingClientRect().left);
+      send(to === from ? 'sel:' + from : 'move:' + from + ',' + to);
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
+  }
+
+  // Suggestions: bookmarks and history at once, then the search engine's list when it arrives.
+  const box = $('suggest');
+  let suggesting = true, typed = '', picks = [], remote = [], pick = -1, wait;
+  function closeSuggest() {
+    clearTimeout(wait);
+    typed = ''; picks = []; remote = []; pick = -1;
+    if (box.hidden) return;
+    box.hidden = true;
+    send('drop:0');
+  }
+  function showSuggest() {
+    const q = typed.toLowerCase(), seen = new Set();
+    const saved = [...marks.map(([t, u]) => [t, u, 'star']), ...past.map(([t, u]) => [t, u, 'history'])]
+      .filter(([t, u]) => (t + ' ' + u).toLowerCase().includes(q) && !seen.has(u) && seen.add(u))
+      .slice(0, 4).map(([t, u, i]) => ({ text: t || u, value: u, hint: u, icon: i }));
+    picks = [...saved, ...remote.filter(s => s.toLowerCase() !== q).slice(0, 8 - saved.length).map(s => ({ text: s, value: s, icon: 'search' }))];
+    pick = -1;
+    if (!picks.length) {
+      if (!box.hidden) { box.hidden = true; send('drop:0'); }
+      return;
+    }
+    box.replaceChildren(...picks.map(p => {
+      const b = iconise(button('', p.value, '', ''), p.icon);
+      b.onclick = null;
+      b.append(make('span', '', p.text), make('small', '', p.hint));
+      // On mousedown, before the address bar can lose focus.
+      b.onmousedown = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.button !== 0) return;
+        send('go:' + p.value);
+        input.blur();
+      };
+      return b;
+    }));
+    const at = input.getBoundingClientRect();
+    Object.assign(box.style, { left: at.left + 'px', width: at.width + 'px', top: at.bottom + 4 + 'px' });
+    box.hidden = false;
+    const list = box.getBoundingClientRect();
+    send('drop:' + [list.left, list.top, list.width, list.height].join(','));
+  }
+  window.closeSuggest = closeSuggest;
+  window.suggest = (q, list) => {
+    // A late answer, or one that would undo a row chosen with the arrows, is ignored.
+    if (q !== typed || pick >= 0 || document.activeElement !== input) return;
+    remote = list;
+    showSuggest();
+  };
+  input.oninput = () => {
+    clearTimeout(wait);
+    typed = input.value.trim();
+    if (!typed) return closeSuggest();
+    showSuggest();
+    if (suggesting) wait = setTimeout(() => send('suggest:' + typed), 150);
+  };
+  input.onkeydown = e => {
+    if (box.hidden) return;
+    if (e.key === 'Escape') {
+      input.value = typed;
+      closeSuggest();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = picks.length + 1;
+      pick = (pick + 1 + (e.key === 'ArrowDown' ? 1 : n - 1)) % n - 1;
+      input.value = pick < 0 ? typed : picks[pick].value;
+      [...box.children].forEach((b, i) => b.classList.toggle('on', i === pick));
+    }
+  };
+  input.onblur = closeSuggest;
   send('ready');
 </script>

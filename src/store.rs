@@ -1,4 +1,4 @@
-//! Adds extensions from the Chrome Web Store: download the package, unpack it, ask, load.
+//! Adds extensions from the Chrome Web Store: download the package, unpack it, then keep it if the user agrees.
 
 /// The 32-letter id, from a store address or typed on its own.
 pub fn id(input: &str) -> Option<String> {
@@ -28,7 +28,7 @@ fn zip_part(crx: &[u8]) -> Option<&[u8]> {
 }
 
 #[cfg(windows)]
-pub use windows_only::fetch;
+pub use windows_only::{fetch, keep};
 
 #[cfg(windows)]
 mod windows_only {
@@ -61,8 +61,8 @@ mod windows_only {
         found.unwrap_or_else(|| name.to_string())
     }
 
-    /// Returns the folder to load, or None if the user said no.
-    pub fn fetch(id: &str, extensions: &Path) -> Result<Option<PathBuf>, String> {
+    /// Downloads and unpacks it: (folder, name, manifest). Nothing is added until `keep`.
+    pub fn fetch(id: &str, extensions: &Path) -> Result<(PathBuf, String, serde_json::Value), String> {
         let work = extensions.with_file_name("rusty-download").join(id);
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -90,37 +90,22 @@ mod windows_only {
 
         let manifest = std::fs::read_to_string(unpacked.join("manifest.json")).map_err(|_| "The package has no manifest.json.")?;
         let manifest: serde_json::Value = serde_json::from_str(manifest.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-        let wants: Vec<&str> = ["permissions", "host_permissions"]
-            .iter()
-            .filter_map(|k| manifest[*k].as_array())
-            .flatten()
-            .filter_map(|v| v.as_str())
-            .chain(manifest["content_scripts"].as_array().into_iter().flatten().filter_map(|s| s["matches"][0].as_str()))
-            .take(12)
-            .collect();
-        let question = format!(
-            "Add \"{}\" to Rusty?\n\nIt asks for: {}\n\nOnly add extensions you trust.",
-            display_name(&unpacked, &manifest),
-            if wants.is_empty() { "no special permissions".to_string() } else { wants.join(", ") }
-        );
-        let answer = rfd::MessageDialog::new()
-            .set_title("Rusty")
-            .set_description(question)
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show();
-        if !matches!(answer, rfd::MessageDialogResult::Ok) {
-            let _ = std::fs::remove_dir_all(&work);
-            return Ok(None);
-        }
+        let name = display_name(&unpacked, &manifest);
+        Ok((unpacked, name, manifest))
+    }
 
+    /// The user said yes: moves it in with the other extensions.
+    pub fn keep(unpacked: &Path, extensions: &Path, id: &str) -> Result<PathBuf, String> {
         std::fs::create_dir_all(extensions).map_err(|e| e.to_string())?;
         let target = extensions.join(id);
         if target.exists() {
             std::fs::remove_dir_all(&target).map_err(|e| format!("Close Rusty and try again: {e}"))?;
         }
-        std::fs::rename(&unpacked, &target).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_dir_all(&work);
-        Ok(Some(target))
+        std::fs::rename(unpacked, &target).map_err(|e| e.to_string())?;
+        if let Some(work) = unpacked.parent() {
+            let _ = std::fs::remove_dir_all(work);
+        }
+        Ok(target)
     }
 }
 

@@ -3,8 +3,11 @@
 
 mod passwords;
 mod store;
+mod drag;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod context;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tao::{
@@ -18,10 +21,21 @@ use wry::{dpi, PageLoadEvent, Rect, WebView, WebViewBuilder};
 
 const START: &str = include_str!("start.html");
 const BAR: f64 = 84.0;
+/// How long the old page stays underneath while the next one paints.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(150);
 static BOOKBAR: AtomicBool = AtomicBool::new(false);
 /// Toolbar height, with or without the bookmarks bar.
+fn side() -> f64 {
+    if VTABS.load(Ordering::Relaxed) { 220.0 } else { 0.0 }
+}
+static VTABS: AtomicBool = AtomicBool::new(false);
+thread_local!(static CLOSED: std::cell::RefCell<Vec<String>> = Default::default());
+/// Height of the rows above the page, without bookmarks. Vertical tabs need only one row.
+fn head() -> f64 {
+    if side() > 0.0 { 52.0 } else { BAR }
+}
 fn bar() -> f64 {
-    if BOOKBAR.load(Ordering::Relaxed) { BAR + 32.0 } else { BAR }
+    if BOOKBAR.load(Ordering::Relaxed) { head() + 32.0 } else { head() }
 }
 /// Width of the menu window: the menu plus room for a submenu on its left.
 const MENU: f64 = 632.0;
@@ -46,17 +60,17 @@ fn backdrop(window: &Window, cfg: &Value) -> (u8, u8, u8, u8) {
 #[cfg(windows)]
 use wry::{MemoryUsageLevel, WebViewExtWindows};
 /// Shortcuts. Web pages can reach this channel too, so it only ever accepts these few keys.
-const KEYS: &str = "addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(e.isTrusted&&e.ctrlKey&&!e.altKey&&(['t','w','l','tab','h','j','d'].includes(k)||(k==='delete'&&e.shiftKey))){e.preventDefault();window.ipc.postMessage('key:'+(k==='tab'&&e.shiftKey?'prev':k))}},true)";
+const KEYS: &str = "addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(e.isTrusted&&e.ctrlKey&&!e.altKey&&(['t','w','l','tab','h','j','d','f','1','2','3','4','5','6','7','8','9'].includes(k)||(k==='delete'&&e.shiftKey)||((k==='pageup'||k==='pagedown')&&e.shiftKey))){e.preventDefault();window.ipc.postMessage('key:'+(k==='tab'&&e.shiftKey?'prev':k==='t'&&e.shiftKey?'reopen':k))}},true)";
 /// Engine switches built from the settings. They only change on restart.
 fn engine_args(cfg: &Value) -> String {
-    let mut args = vec!["--disable-background-networking", "--disable-background-media-suspend"];
+    let mut args = vec!["--disable-background-networking"];
+    // DirectComposition hands pictures straight to the screen's hardware layers. Some graphics
+    // drivers get that wrong when views are shown or swapped, and corrupt the whole desktop.
+    args.push("--disable-direct-composition");
+    let rules: Vec<String> = AD_HOSTS.split_whitespace().flat_map(|h| [format!("MAP {h} ~NOTFOUND"), format!("MAP *.{h} ~NOTFOUND")]).collect();
+    let rules = format!("--host-resolver-rules=\"{}\"", rules.join(", "));
     if text(cfg, "ads", "on") == "on" {
-        args.push(concat!(
-            "--host-resolver-rules=\"MAP *.doubleclick.net ~NOTFOUND, MAP *.googlesyndication.com ~NOTFOUND, ",
-            "MAP *.googleadservices.com ~NOTFOUND, MAP *.google-analytics.com ~NOTFOUND, ",
-            "MAP *.adnxs.com ~NOTFOUND, MAP *.taboola.com ~NOTFOUND, MAP *.outbrain.com ~NOTFOUND, ",
-            "MAP *.scorecardresearch.com ~NOTFOUND, MAP *.amazon-adsystem.com ~NOTFOUND, MAP *.adsrvr.org ~NOTFOUND, MAP *.criteo.com ~NOTFOUND, MAP *.pubmatic.com ~NOTFOUND, MAP *.rubiconproject.com ~NOTFOUND, MAP *.openx.net ~NOTFOUND, MAP *.moatads.com ~NOTFOUND\""
-        ));
+        args.push(&rules);
     }
     if text(cfg, "gpu", "on") == "off" {
         args.push("--disable-gpu");
@@ -74,7 +88,7 @@ fn engine_args(cfg: &Value) -> String {
         ]);
     }
     // This replaces wry's own list, so its three entries are repeated.
-    let mut off = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackgroundVideoPauseOptimization".to_string();
+    let mut off = "--disable-features=msWebOOUI,msPdfOOUI".to_string();
     if text(cfg, "saver", "on") == "on" {
         // Video sites buffer up to 150 MB of picture and 12 MB of sound by default.
         args.extend(["--mse-video-buffer-size-limit-mb=30", "--mse-audio-buffer-size-limit-mb=4"]);
@@ -114,18 +128,37 @@ struct Tab {
     url: String, // empty means the start page
     title: String,
     group: u8, // 0 means none; not saved between runs
+    muted: bool, // by the speaker on the tab; not saved between runs
 }
 
 impl Tab {
     fn new(id: u32, url: &str) -> Self {
-        Tab { id, url: url.to_string(), title: "New tab".to_string(), group: 0 }
+        Tab { id, url: url.to_string(), title: "New tab".to_string(), group: 0, muted: false }
     }
 }
 
 enum Msg {
+    /// Who sent it: a window's key or a tab's id, from the same counter.
+    From(u32, Box<Msg>),
+    /// Something shared changed in another window; true if the layout may have too.
+    Refresh(bool),
     Command(String),
+    /// (what was typed, what the search engine suggests)
+    Suggest(String, Vec<String>),
     Url(u32, String),
     Title(u32, String),
+    /// A page started or stopped playing sound.
+    Audio,
+    /// The Web Store's install button was pressed in this tab.
+    AddStore(u32),
+    /// What the "Add to Rusty?" prompt shows.
+    Offer(Value),
+    /// A page's Back and Forward list changed.
+    History,
+    /// The new page has had time to paint, so the one under it can go.
+    Settle,
+    /// A right-click menu is waiting to be drawn.
+    Context(u32),
     Open(String),
     Key(String),
     /// A finished file: what the Downloads page keeps about it.
@@ -150,13 +183,26 @@ enum Msg {
     Install(String, String, String),
 }
 
+/// A sender that says which window or tab is talking.
+#[derive(Clone)]
+struct Tx {
+    proxy: EventLoopProxy<Msg>,
+    from: u32,
+}
+
+impl Tx {
+    fn send_event(&self, msg: Msg) -> Result<(), ()> {
+        self.proxy.send_event(Msg::From(self.from, Box::new(msg))).map_err(drop)
+    }
+}
+
 fn session_path() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?;
     Some(std::path::PathBuf::from(dir).join("rusty-browser-session.txt"))
 }
 
 /// First line is the active tab, then one "url<TAB>title" line per tab.
-fn encode(tabs: &[Tab], active: usize) -> String {
+fn encode<'a>(tabs: impl IntoIterator<Item = &'a Tab>, active: usize) -> String {
     let mut out = format!("{active}\n");
     for t in tabs {
         let title = t.title.replace(char::is_control, " ");
@@ -171,7 +217,7 @@ fn decode(text: &str) -> (Vec<Tab>, usize) {
     let mut tabs: Vec<Tab> = lines
         .filter_map(|l| l.split_once('\t'))
         .enumerate()
-        .map(|(i, (url, title))| Tab { id: i as u32, url: url.into(), title: title.into(), group: 0 })
+        .map(|(i, (url, title))| Tab { id: i as u32, url: url.into(), title: title.into(), group: 0, muted: false })
         .collect();
     if tabs.is_empty() {
         tabs.push(Tab::new(0, ""));
@@ -180,7 +226,7 @@ fn decode(text: &str) -> (Vec<Tab>, usize) {
     (tabs, active)
 }
 
-fn save(tabs: &[Tab], active: usize) {
+fn save<'a>(tabs: impl IntoIterator<Item = &'a Tab>, active: usize) {
     if extra() {
         return;
     }
@@ -229,6 +275,240 @@ fn to_url(input: &str, search: &str) -> Option<String> {
     Some(format!("{search}{query}"))
 }
 
+/// Where the search engine lists suggestions. None for addresses, which are never sent,
+/// and for engines without a supported list.
+fn suggest_url(cfg: &Value, typed: &str) -> Option<String> {
+    let base = match text(cfg, "search", "") {
+        "" | "ddg" => "https://duckduckgo.com/ac/?type=list&q=",
+        "google" => "https://suggestqueries.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q=",
+        "bing" => "https://api.bing.com/osjson.aspx?query=",
+        "brave" => "https://search.brave.com/api/suggest?q=",
+        "ecosia" => "https://ac.ecosia.org/autocomplete?type=list&q=",
+        _ => return None,
+    };
+    to_url(typed, &format!("{base}%s")).filter(|u| u.starts_with(base))
+}
+
+/// The usual reply is ["typed", ["first", "second"]].
+fn parse_suggestions(body: &[u8]) -> Vec<String> {
+    let reply: Value = serde_json::from_slice(body).unwrap_or_default();
+    reply[1].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).take(8).collect()
+}
+
+/// Asks in the background with the curl that comes with Windows, so typing never waits.
+fn fetch_suggestions(proxy: Tx, typed: String, url: String) {
+    std::thread::spawn(move || {
+        let mut curl = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+        curl.args(["-sf", "--max-time", "3", "--max-filesize", "65536"]).arg(url);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            curl.creation_flags(NO_WINDOW);
+        }
+        match curl.output() {
+            Ok(out) => {
+                let _ = proxy.send_event(Msg::Suggest(typed, parse_suggestions(&out.stdout)));
+            }
+            Err(e) => eprintln!("could not get suggestions: {e}"),
+        }
+    });
+}
+
+fn move_tab(tabs: &mut Vec<Tab>, from: usize, to: usize) -> bool {
+    if from >= tabs.len() || to >= tabs.len() || from == to {
+        return false;
+    }
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    true
+}
+
+fn open_window(flag: &str, url: &str) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.arg(flag);
+    if !url.is_empty() {
+        command.arg(url);
+    }
+    command.spawn().map(drop)
+}
+
+/// The toolbar, made taller while suggestions hang below it.
+fn toolbar_area(window: &Window, drop: f64) -> Rect {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    Rect {
+        position: dpi::LogicalPosition::new(0.0, 0.0).into(),
+        size: dpi::LogicalSize::new(size.width, if side() > 0.0 { size.height } else { drop.min(size.height).max(bar()) }).into(),
+    }
+}
+
+/// Puts a view above its neighbours, so the suggestions cover the page.
+#[cfg(windows)]
+fn raise(view: &WebView) -> windows_core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    let mut hwnd = Default::default();
+    unsafe {
+        view.controller().ParentWindow(&mut hwnd)?;
+        SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    }
+}
+
+/// Full screen on or off. A maximised window without a frame stays clear of the taskbar even
+/// when full screen, leaving a black strip, so it is un-maximised first and restored afterwards.
+fn set_full(window: &Window, on: bool) {
+    thread_local!(static WAS_MAX: std::cell::RefCell<std::collections::HashSet<tao::window::WindowId>> = Default::default());
+    if on == window.fullscreen().is_some() {
+        return;
+    }
+    if on {
+        if window.is_maximized() {
+            WAS_MAX.with(|w| w.borrow_mut().insert(window.id()));
+            window.set_maximized(false);
+        }
+        window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
+    } else {
+        window.set_fullscreen(None);
+        if WAS_MAX.with(|w| w.borrow_mut().remove(&window.id())) {
+            window.set_maximized(true);
+        }
+    }
+}
+
+fn site_muted(url: &str, cfg: &Value) -> bool {
+    passwords::origin(url).is_some_and(|o| cfg["mutedsites"].as_array().is_some_and(|l| l.iter().any(|s| *s == o.as_str())))
+}
+
+fn muted(tab: &Tab, cfg: &Value) -> bool {
+    tab.muted || text(cfg, "mute", "off") == "on" || site_muted(&tab.url, cfg)
+}
+
+/// Mutes or unmutes every tab of one website, and remembers it.
+fn mute_site(cfg: &mut Value, url: &str, on: bool) {
+    let Some(site) = passwords::origin(url) else { return };
+    let mut list = cfg["mutedsites"].as_array().cloned().unwrap_or_default();
+    list.retain(|s| *s != site.as_str());
+    if on {
+        list.push(site.into());
+    }
+    cfg["mutedsites"] = list.into();
+}
+
+#[cfg(windows)]
+fn set_muted(view: &WebView, on: bool) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+    use windows_core::Interface;
+    unsafe { view.controller().CoreWebView2()?.cast::<ICoreWebView2_8>()?.SetIsMuted(on) }
+}
+
+/// Deletes this website's cookies and storage, then reloads it.
+#[cfg(windows)]
+fn clear_site(view: &WebView, url: &str) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows_core::{Interface, HSTRING};
+    let core = unsafe { view.controller().CoreWebView2()? };
+    let jar = unsafe { core.cast::<ICoreWebView2_2>()?.CookieManager()? };
+    if let Err(e) = view.evaluate_script("localStorage.clear();sessionStorage.clear()") {
+        eprintln!("could not clear site storage: {e}");
+    }
+    let (cookies, page) = (jar.clone(), core.clone());
+    let done = webview2_com::GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+        result?;
+        unsafe {
+            if let Some(list) = list {
+                let mut count = 0;
+                list.Count(&mut count)?;
+                for i in 0..count {
+                    cookies.DeleteCookie(&list.GetValueAtIndex(i)?)?;
+                }
+            }
+            page.Reload()
+        }
+    }));
+    unsafe { jar.GetCookies(&HSTRING::from(url), &done) }
+}
+
+/// Cuts the toolbar's window down to the bar itself plus the suggestion box (x, y, width, height),
+/// so the website stays visible around the box. With no box the window is whole again.
+#[cfg(windows)]
+fn shape(view: &WebView, scale: f64, panel: Option<[f64; 4]>) -> windows_core::Result<()> {
+    use std::ffi::c_void;
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> isize;
+        fn CreateRoundRectRgn(left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> isize;
+        fn CombineRgn(into: isize, one: isize, two: isize, mode: i32) -> i32;
+        fn DeleteObject(object: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowRgn(window: *mut c_void, region: isize, redraw: i32) -> i32;
+        fn GetWindowRgnBox(window: *mut c_void, rect: *mut [i32; 4]) -> i32;
+    }
+    const OR: i32 = 2;
+    let mut hwnd = Default::default();
+    unsafe { view.controller().ParentWindow(&mut hwnd)? };
+    let px = |v: f64| (v * scale).round() as i32;
+    unsafe {
+        if panel.is_none() && side() > 0.0 {
+            let region = CreateRectRgn(0, 0, 32767, px(bar()));
+            let left = CreateRectRgn(0, 0, px(side()), 32767);
+            CombineRgn(region, region, left, OR);
+            DeleteObject(left);
+            let corner = CreateRectRgn(px(side()), px(bar()), px(side() + 12.0), px(bar() + 12.0));
+            CombineRgn(region, region, corner, OR);
+            DeleteObject(corner);
+            if SetWindowRgn(hwnd.0 as *mut c_void, region, 1) == 0 {
+                DeleteObject(region);
+            }
+            return Ok(());
+        }
+        let Some([x, y, width, height]) = panel else {
+            // 0 means there is no shape to lift; lifting one anyway repaints the whole strip.
+            if GetWindowRgnBox(hwnd.0 as *mut c_void, &mut [0; 4]) != 0 {
+                SetWindowRgn(hwnd.0 as *mut c_void, 0, 1);
+            }
+            return Ok(());
+        };
+        // Wider than any screen, so resizing the window never clips the bar.
+        let region = CreateRectRgn(0, 0, 32767, px(bar()));
+        // 24 is twice the box's corner radius.
+        let list = CreateRoundRectRgn(px(x), px(y), px(x + width) + 1, px(y + height) + 1, px(24.0), px(24.0));
+        CombineRgn(region, region, list, OR);
+        DeleteObject(list);
+        if side() > 0.0 {
+            let left = CreateRectRgn(0, 0, px(side()), 32767);
+            CombineRgn(region, region, left, OR);
+            DeleteObject(left);
+            let corner = CreateRectRgn(px(side()), px(bar()), px(side() + 12.0), px(bar() + 12.0));
+            CombineRgn(region, region, corner, OR);
+            DeleteObject(corner);
+        }
+        // Windows owns the region once it is set.
+        if SetWindowRgn(hwnd.0 as *mut c_void, region, 1) == 0 {
+            DeleteObject(region);
+        }
+    }
+    Ok(())
+}
+
+/// Rounds the page's top left corner where it meets the side tabs and the bar.
+#[cfg(windows)]
+fn round_corner(view: &WebView, scale: f64, size: Option<(f64, f64)>) -> windows_core::Result<()> {
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+    let mut hwnd = Default::default();
+    unsafe {
+        view.controller().ParentWindow(&mut hwnd)?;
+        let px = |v: f64| (v * scale).ceil() as i32;
+        // The other three corners are pushed outside the window, so they stay square.
+        let region = size.map(|(w, h)| CreateRoundRectRgn(0, 0, px(w + 24.0), px(h + 24.0), px(24.0), px(24.0)));
+        if SetWindowRgn(hwnd, region, true) == 0 {
+            if let Some(r) = region {
+                let _ = DeleteObject(r.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Areas for the toolbar and the page.
 fn layout(window: &Window) -> (Rect, Rect) {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -236,7 +516,10 @@ fn layout(window: &Window) -> (Rect, Rect) {
         position: dpi::LogicalPosition::new(0.0, y).into(),
         size: dpi::LogicalSize::new(size.width, h).into(),
     };
-    (rect(0.0, bar()), rect(bar(), (size.height - bar()).max(0.0)))
+    let mut page = rect(bar(), (size.height - bar()).max(0.0));
+    page.position = dpi::LogicalPosition::new(side(), bar()).into();
+    page.size = dpi::LogicalSize::new((size.width - side()).max(0.0), (size.height - bar()).max(0.0)).into();
+    (toolbar_area(window, 0.0), page)
 }
 
 /// Covers a loading page until its structure is ready. No innerHTML or <style>: some sites forbid them.
@@ -251,16 +534,30 @@ const done=()=>cover.remove();
 if(document.documentElement)add();else new MutationObserver((_,o)=>{if(document.documentElement){o.disconnect();add()}}).observe(document,{childList:true});
 addEventListener('DOMContentLoaded',done);setTimeout(done,8000)})"#;
 
-const ADS: &str = r#"if(/(^|\.)youtube\.com$/.test(location.hostname)){
-const prune=o=>{if(o&&typeof o==='object')for(const k of ['adPlacements','playerAds','adSlots']){delete o[k];if(o.playerResponse)delete o.playerResponse[k]}return o};
-const parse=JSON.parse;JSON.parse=function(){return prune(parse.apply(this,arguments))};
-const json=Response.prototype.json;Response.prototype.json=function(){return json.apply(this,arguments).then(prune)};
-let first;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:()=>first,set:v=>{first=prune(v)}})}
-addEventListener('DOMContentLoaded',()=>{const s=new CSSStyleSheet();s.replaceSync('.adsbygoogle,[id^="google_ads_"],ytd-ad-slot-renderer,#masthead-ad{display:none!important}');document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];
-if(/(^|\.)youtube\.com$/.test(location.hostname))setInterval(()=>{const v=document.querySelector('.ad-showing video');if(v&&isFinite(v.duration))v.currentTime=v.duration;document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern')?.click()},100)});"#;
+/// Drawn over the engine's error page, so the address and the Back button stay right.
+const ERROR_PAGE: &str = include_str!("errorpage.js");
+
+fn error_script(status: i32, url: &str, cfg: &Value) -> String {
+    format!(
+        "{ERROR_PAGE}({status},{},{},{},{})",
+        serde_json::json!(url),
+        serde_json::json!(text(cfg, "theme", "light dark")),
+        serde_json::json!(text(cfg, "accent", "#3a76e0")),
+        serde_json::json!(format!("{FONT}{THEME}")),
+    )
+}
+
+const FIND: &str = include_str!("find.js");
+const ADS: &str = include_str!("adblock.js");
+/// Ad and tracker servers, one domain per line.
+const AD_HOSTS: &str = include_str!("adhosts.txt");
+
+/// Takes over the Web Store's install button, so Rusty's prompt shows instead of the engine's.
+const STORE: &str = r#"if(top===self&&location.host==='chromewebstore.google.com')addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button');
+if(e.isTrusted&&b&&location.pathname.includes('/detail/')&&/add to (chrome|edge|desktop)|^\s*get\s*$/i.test(b.textContent)){e.preventDefault();e.stopImmediatePropagation();window.ipc.postMessage('addstore')}},true);"#;
 
 /// Load a tab into a new page view. Web content gets no access to Rust.
-fn build_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
+fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
     let theme = text(cfg, "theme", "");
     let dark = theme == "dark" || (theme != "light" && window.theme() == tao::window::Theme::Dark);
     let id = tab.id;
@@ -311,9 +608,14 @@ fn build_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Val
         .with_background_color(if dark { (13, 15, 20, 255) } else { (246, 248, 251, 255) })
         .with_initialization_script(KEYS)
         .with_initialization_script(AWAY)
+        .with_initialization_script(STORE)
         .with_ipc_handler(move |req| {
             if let Some(k) = req.body().strip_prefix("key:") {
                 let _ = keys.send_event(Msg::Key(k.to_string()));
+            } else if req.body() == "addstore" {
+                if req.uri().to_string().starts_with("https://chromewebstore.google.com/") {
+                    let _ = keys.send_event(Msg::AddStore(id));
+                }
             } else if req.body() == "pwask" {
                 if let Some(site) = passwords::origin(&req.uri().to_string()) {
                     let _ = keys.send_event(Msg::Ask(site));
@@ -401,11 +703,11 @@ fn extra() -> bool {
 const AWAY: &str = "addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='F11'){e.preventDefault();window.ipc.postMessage('key:full')}},true);addEventListener('mousedown',e=>{if(e.isTrusted)window.ipc.postMessage('key:away')},true);addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='Escape')window.ipc.postMessage('key:away')},true)";
 
 /// Our own UI (tab bar or menu): the only views allowed to send commands to Rust.
-fn chrome(window: &Window, proxy: &EventLoopProxy<Msg>, bounds: Rect, setup: &str, bg: (u8, u8, u8, u8)) -> wry::Result<WebView> {
+fn chrome(window: &Window, proxy: &Tx, bounds: Rect, setup: &str, bg: (u8, u8, u8, u8)) -> wry::Result<WebView> {
     ui(proxy, setup, include_str!("toolbar.html")).with_background_color(bg).with_bounds(bounds).build_as_child(window)
 }
 
-fn ui(proxy: &EventLoopProxy<Msg>, setup: &str, html: &str) -> WebViewBuilder<'static> {
+fn ui(proxy: &Tx, setup: &str, html: &str) -> WebViewBuilder<'static> {
     let commands = proxy.clone();
     WebViewBuilder::new()
         .with_html(html.replace("/*THEME*/", THEME).replace("/*FONT*/", FONT))
@@ -425,7 +727,7 @@ fn ui(proxy: &EventLoopProxy<Msg>, setup: &str, html: &str) -> WebViewBuilder<'s
 }
 
 /// The menu gets its own see-through window, so it can have round corners and a shadow.
-fn menu_window(window: &Window, target: &tao::event_loop::EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>) -> Result<(WebView, Window), String> {
+fn menu_window(window: &Window, target: &tao::event_loop::EventLoopWindowTarget<Msg>, proxy: &Tx) -> Result<(WebView, Window), String> {
     let builder = WindowBuilder::new().with_decorations(false).with_transparent(true).with_resizable(false).with_visible(false);
     #[cfg(windows)]
     let builder = {
@@ -433,18 +735,21 @@ fn menu_window(window: &Window, target: &tao::event_loop::EventLoopWindowTarget<
         builder.with_owner_window(window.hwnd() as _).with_skip_taskbar(true).with_undecorated_shadow(false)
     };
     let pop = builder.build(target).map_err(|e| e.to_string())?;
-    place(window, &pop);
+    place(window, &pop, None);
     let view = ui(proxy, "window.POPUP=true", include_str!("toolbar.html")).with_transparent(true).build(&pop).map_err(|e| e.to_string())?;
     Ok((view, pop))
 }
 
-/// Keeps the menu under the three dots.
-fn place(window: &Window, pop: &Window) {
+/// Keeps the menu under the three dots, or the site panel (`left`) under the start of the address bar.
+fn place(window: &Window, pop: &Window, left: Option<f64>) {
+    let left = left.map(|l| l + side());
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);
-    pop.set_inner_size(LogicalSize::new(MENU, (size.height - BAR).clamp(200.0, 700.0)));
+    let width = if left.is_some() { 348.0 } else { MENU };
+    let x = left.unwrap_or(size.width - MENU);
+    pop.set_inner_size(LogicalSize::new(width, (size.height - head()).clamp(200.0, 700.0)));
     if let Ok(at) = window.inner_position() {
-        pop.set_outer_position(dpi::PhysicalPosition::new(at.x + ((size.width - MENU) * scale) as i32, at.y + ((BAR - 8.0) * scale) as i32));
+        pop.set_outer_position(dpi::PhysicalPosition::new(at.x + (x * scale) as i32, at.y + ((head() - 8.0) * scale) as i32));
     }
 }
 
@@ -480,7 +785,9 @@ fn extensions_dir() -> Option<std::path::PathBuf> {
     session_path().map(|p| p.with_file_name("rusty-extensions"))
 }
 
-fn open_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
+fn open_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
+    // What this page says follows the tab, whichever window it is in.
+    let proxy = &Tx { proxy: proxy.proxy.clone(), from: tab.id };
     if let Some(name) = internal(&tab.url) {
         let html = if name == "settings" { include_str!("settings.html") } else { include_str!("toolbar.html") };
         let view = ui(proxy, &format!("window.PAGE='{name}'"), html)
@@ -491,11 +798,15 @@ fn open_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Valu
         if let Err(e) = load_extensions(&view, proxy) {
             eprintln!("extensions are unavailable: {e}");
         }
+        #[cfg(windows)]
+        if let Err(e) = context::attach(&view, proxy) {
+            eprintln!("the right-click menu is unavailable: {e}");
+        }
         return Ok(view);
     }
     let view = build_page(window, proxy, tab, cfg)?;
     #[cfg(windows)]
-    if let Err(e) = native(&view, proxy, cfg).and_then(|_| follow_address(&view, proxy, tab.id)) {
+    if let Err(e) = native(&view, proxy, cfg).and_then(|_| follow_address(&view, proxy, tab.id)).and_then(|_| follow_history(&view, proxy)).and_then(|_| context::attach(&view, proxy)) {
         eprintln!("some browser features are unavailable: {e}");
     }
     Ok(view)
@@ -503,11 +814,13 @@ fn open_page(window: &Window, proxy: &EventLoopProxy<Msg>, tab: &Tab, cfg: &Valu
 
 /// Features wry doesn't expose: video full screen, saved passwords, extensions.
 #[cfg(windows)]
-fn native(view: &WebView, proxy: &EventLoopProxy<Msg>, cfg: &Value) -> windows_core::Result<()> {
+fn native(view: &WebView, proxy: &Tx, cfg: &Value) -> windows_core::Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::ContainsFullScreenElementChangedEventHandler;
     use windows_core::{Interface, BOOL};
     let sender = proxy.clone();
+    let audio = proxy.clone();
+    let finder = proxy.clone();
     let proxy = proxy.clone();
     unsafe {
         let core = view.controller().CoreWebView2()?;
@@ -520,6 +833,11 @@ fn native(view: &WebView, proxy: &EventLoopProxy<Msg>, cfg: &Value) -> windows_c
             Ok(())
         }));
         core.add_ContainsFullScreenElementChanged(&changed, &mut Default::default())?;
+        let sound = webview2_com::IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |_, _| {
+            let _ = audio.send_event(Msg::Audio);
+            Ok(())
+        }));
+        core.cast::<ICoreWebView2_8>()?.add_IsDocumentPlayingAudioChanged(&sound, &mut Default::default())?;
         // JavaScript off applies to websites only; Rusty's own pages need it.
         let starting = webview2_com::NavigationStartingEventHandler::create(Box::new(|core, args| {
             if let (Some(core), Some(args)) = (core, args) {
@@ -531,6 +849,23 @@ fn native(view: &WebView, proxy: &EventLoopProxy<Msg>, cfg: &Value) -> windows_c
             Ok(())
         }));
         core.add_NavigationStarting(&starting, &mut Default::default())?;
+        let failed = webview2_com::NavigationCompletedEventHandler::create(Box::new(|core, args| {
+            if let (Some(core), Some(args)) = (core, args) {
+                let mut ok = BOOL::default();
+                args.IsSuccess(&mut ok)?;
+                if !ok.as_bool() {
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    args.WebErrorStatus(&mut status)?;
+                    let mut uri = windows_core::PWSTR::null();
+                    core.Source(&mut uri)?;
+                    let script = error_script(status.0, &webview2_com::take_pwstr(uri), &load_cfg());
+                    let done = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    core.ExecuteScript(&windows_core::HSTRING::from(script), &done)?;
+                }
+            }
+            Ok(())
+        }));
+        core.add_NavigationCompleted(&failed, &mut Default::default())?;
         let permission = webview2_com::PermissionRequestedEventHandler::create(Box::new(|_, args| {
             if let Some(args) = args {
                 let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
@@ -553,6 +888,38 @@ fn native(view: &WebView, proxy: &EventLoopProxy<Msg>, cfg: &Value) -> windows_c
             Ok(())
         }));
         core.add_PermissionRequested(&permission, &mut Default::default())?;
+        let keys = webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+            if let Some(args) = args {
+                let (mut kind, mut key) = (Default::default(), 0u32);
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut key)?;
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                // 0x46 is F, 0x47 is G, 0x72 is F3.
+                if kind == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && ((ctrl && (key == 0x46 || key == 0x47)) || key == 0x72) {
+                    args.SetHandled(true)?;
+                    let _ = finder.send_event(Msg::Key("f".into()));
+                }
+            }
+            Ok(())
+        }));
+        view.controller().add_AcceleratorKeyPressed(&keys, &mut Default::default())?;
+        // A crashed page is reloaded, at most once in 30 seconds so it can't loop.
+        let mut last: Option<std::time::Instant> = None;
+        let crashed = webview2_com::ProcessFailedEventHandler::create(Box::new(move |core, args| {
+            if let (Some(core), Some(args)) = (core, args) {
+                let mut kind = Default::default();
+                args.ProcessFailedKind(&mut kind)?;
+                if kind == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    && last.map_or(true, |t| t.elapsed().as_secs() > 30)
+                {
+                    last = Some(std::time::Instant::now());
+                    core.Reload()?;
+                }
+            }
+            Ok(())
+        }));
+        core.add_ProcessFailed(&crashed, &mut Default::default())?;
         let progress = sender.clone();
         let download = webview2_com::DownloadStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
@@ -599,7 +966,7 @@ fn cancel_download(id: usize) {
 }
 
 #[cfg(windows)]
-fn report(proxy: &EventLoopProxy<Msg>, id: usize, info: &(String, u64, std::time::Instant), op: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation) -> windows_core::Result<()> {
+fn report(proxy: &Tx, id: usize, info: &(String, u64, std::time::Instant), op: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation) -> windows_core::Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use windows_core::PWSTR;
     let (mut got, mut total, mut state, mut file) = (0i64, 0i64, COREWEBVIEW2_DOWNLOAD_STATE::default(), PWSTR::null());
@@ -653,7 +1020,7 @@ fn dl_script(list: &[Download]) -> String {
 
 /// Sites like the Web Store change the address without loading a new page.
 #[cfg(windows)]
-fn follow_address(view: &WebView, proxy: &EventLoopProxy<Msg>, id: u32) -> windows_core::Result<()> {
+fn follow_address(view: &WebView, proxy: &Tx, id: u32) -> windows_core::Result<()> {
     let proxy = proxy.clone();
     let changed = webview2_com::SourceChangedEventHandler::create(Box::new(move |core, _| {
         if let Some(core) = core {
@@ -664,6 +1031,38 @@ fn follow_address(view: &WebView, proxy: &EventLoopProxy<Msg>, id: u32) -> windo
         Ok(())
     }));
     unsafe { view.controller().CoreWebView2()?.add_SourceChanged(&changed, &mut Default::default()) }
+}
+
+#[cfg(windows)]
+fn follow_history(view: &WebView, proxy: &Tx) -> windows_core::Result<()> {
+    let proxy = proxy.clone();
+    let changed = webview2_com::HistoryChangedEventHandler::create(Box::new(move |_, _| {
+        let _ = proxy.send_event(Msg::History);
+        Ok(())
+    }));
+    unsafe { view.controller().CoreWebView2()?.add_HistoryChanged(&changed, &mut Default::default()) }
+}
+
+/// Whether the page can go (back, forward).
+#[cfg(windows)]
+fn history(view: &WebView) -> (bool, bool) {
+    use windows_core::BOOL;
+    let (mut back, mut forward) = (BOOL::default(), BOOL::default());
+    let asked = unsafe {
+        view.controller().CoreWebView2().and_then(|core| {
+            core.CanGoBack(&mut back)?;
+            core.CanGoForward(&mut forward)
+        })
+    };
+    if let Err(e) = asked {
+        eprintln!("could not read the page history: {e}");
+    }
+    (back.as_bool(), forward.as_bool())
+}
+
+#[cfg(not(windows))]
+fn history(_: &WebView) -> (bool, bool) {
+    (true, true)
 }
 
 #[cfg(windows)]
@@ -716,7 +1115,6 @@ fn apply(view: &WebView, cfg: &Value) -> windows_core::Result<()> {
         forms.SetIsGeneralAutofillEnabled(on("fill", "on") && !private())?;
         settings.cast::<ICoreWebView2Settings5>()?.SetIsPinchZoomEnabled(on("pinch", "on"))?;
         settings.cast::<ICoreWebView2Settings6>()?.SetIsSwipeNavigationEnabled(on("swipe", "on"))?;
-        core.cast::<ICoreWebView2_8>()?.SetIsMuted(on("mute", "off"))?;
         let profile = core.cast::<ICoreWebView2_13>()?.Profile()?;
         let level = match text(cfg, "tracking", "balanced") {
             "off" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
@@ -742,12 +1140,30 @@ fn profile(view: &WebView) -> windows_core::Result<ICoreWebView2Profile7> {
     unsafe { view.controller().CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast() }
 }
 
+/// Where the engine keeps an extension that was installed into its own profile.
+#[cfg(windows)]
+fn installed_folder(view: &WebView, id: &str) -> Option<String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile;
+    use windows_core::{Interface, PWSTR};
+    let mut path = PWSTR::null();
+    unsafe { profile(view).ok()?.cast::<ICoreWebView2Profile>().ok()?.ProfilePath(&mut path).ok()? };
+    let dir = std::path::Path::new(&webview2_com::take_pwstr(path)).join("Extensions").join(id);
+    let versions = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path());
+    versions.filter(|p| p.join("manifest.json").is_file()).max().map(|p| p.display().to_string())
+}
+
 /// Loads everything in the extensions folder, once per run.
 #[cfg(windows)]
-fn load_extensions(view: &WebView, proxy: &EventLoopProxy<Msg>) -> windows_core::Result<()> {
+fn load_extensions(view: &WebView, proxy: &Tx) -> windows_core::Result<()> {
     static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let folders = extensions_dir().and_then(|d| std::fs::read_dir(d).ok());
-    if let Some(folders) = folders.filter(|_| !LOADED.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+    if LOADED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    // Ask what is already installed, so the toolbar knows without being opened.
+    if !private() {
+        let _ = proxy.send_event(Msg::Command("extlist".into()));
+    }
+    if let Some(folders) = extensions_dir().and_then(|d| std::fs::read_dir(d).ok()) {
         let profile = profile(view)?;
         for folder in folders.flatten().filter(|f| f.path().is_dir()) {
             add_extension(&profile, folder.path(), false, proxy)?;
@@ -758,7 +1174,7 @@ fn load_extensions(view: &WebView, proxy: &EventLoopProxy<Msg>) -> windows_core:
 
 /// `fresh` means we just copied it in, so a copy that fails to load is removed.
 #[cfg(windows)]
-fn add_extension(profile: &ICoreWebView2Profile7, folder: std::path::PathBuf, fresh: bool, proxy: &EventLoopProxy<Msg>) -> windows_core::Result<()> {
+fn add_extension(profile: &ICoreWebView2Profile7, folder: std::path::PathBuf, fresh: bool, proxy: &Tx) -> windows_core::Result<()> {
     use webview2_com::{take_pwstr, BrowserExtensionEnableCompletedHandler, ProfileAddBrowserExtensionCompletedHandler};
     use windows_core::{HSTRING, PWSTR};
     let proxy = proxy.clone();
@@ -804,7 +1220,7 @@ fn read_extension(extension: &ICoreWebView2BrowserExtension) -> windows_core::Re
 
 /// List, toggle or remove extensions. The engine answers later, through messages.
 #[cfg(windows)]
-fn extension_command(view: &WebView, proxy: &EventLoopProxy<Msg>, what: &str, id: &str) -> windows_core::Result<()> {
+fn extension_command(view: &WebView, proxy: &Tx, what: &str, id: &str) -> windows_core::Result<()> {
     use webview2_com::{BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler};
     let (proxy, what, id) = (proxy.clone(), what.to_string(), id.to_string());
     let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
@@ -856,6 +1272,40 @@ fn extension_page(folder: &str) -> Option<String> {
         .find_map(Value::as_str)
         .map(|p| p.trim_start_matches('/').to_string());
     page
+}
+
+/// The extension's own picture and the sites it asks to read, from its manifest.
+fn extension_looks(folder: &str) -> (Option<String>, Vec<Value>) {
+    let dir = std::path::Path::new(folder);
+    let m: Value = std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let scripts = m["content_scripts"].as_array().into_iter().flatten().map(|s| &s["matches"]);
+    let sites = [&m["host_permissions"], &m["permissions"]]
+        .into_iter()
+        .chain(scripts)
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|s| s.as_str().is_some_and(|s| s == "<all_urls>" || s.contains("://")))
+        .cloned()
+        .collect();
+    let mut icons: Vec<(u32, &str)> = m["icons"].as_object().into_iter().flatten().filter_map(|(size, file)| Some((size.parse().ok()?, file.as_str()?))).collect();
+    icons.sort();
+    // The smallest one that is still sharp.
+    let icon = icons.iter().find(|i| i.0 >= 32).or(icons.last()).and_then(|i| {
+        let file = i.1.trim_start_matches('/');
+        if file.contains("..") {
+            return None;
+        }
+        let bytes = std::fs::read(dir.join(file)).ok().filter(|b| b.len() < 200_000)?;
+        let kind = if file.ends_with(".svg") { "svg+xml" } else { "png" };
+        #[cfg(windows)]
+        return Some(format!("data:image/{kind};base64,{}", win::base64(&bytes)));
+        #[cfg(not(windows))]
+        {
+            let _ = (bytes, kind);
+            None
+        }
+    });
+    (icon, sites)
 }
 
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -1029,8 +1479,8 @@ fn run_app(url: String) -> Result<(), Box<dyn std::error::Error>> {
         window.set_window_icon(tao::window::Icon::from_path(&ico, None).ok());
         window.set_taskbar_icon(tao::window::Icon::from_path(&ico, Some(tao::dpi::PhysicalSize::new(64, 64))).ok());
     }
-    let proxy = event_loop.create_proxy();
-    let title = proxy.clone();
+    let proxy = Tx { proxy: event_loop.create_proxy(), from: 0 };
+    let title = proxy.proxy.clone();
     let view = WebViewBuilder::new()
         .with_url(url.as_str())
         .extensions()
@@ -1039,7 +1489,7 @@ fn run_app(url: String) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(&window)?;
     #[cfg(windows)]
-    if let Err(e) = native(&view, &proxy, &load_cfg()) {
+    if let Err(e) = native(&view, &proxy, &load_cfg()).and_then(|_| set_muted(&view, text(&load_cfg(), "mute", "off") == "on" || site_muted(&url, &load_cfg()))) {
         eprintln!("some browser features are unavailable: {e}");
     }
     event_loop.run(move |event, _, control_flow| {
@@ -1047,7 +1497,11 @@ fn run_app(url: String) -> Result<(), Box<dyn std::error::Error>> {
         let _keep = &view;
         match event {
             Event::UserEvent(Msg::Title(_, t)) => window.set_title(&t),
-            Event::UserEvent(Msg::VideoFull(on)) => window.set_fullscreen(on.then_some(tao::window::Fullscreen::Borderless(None))),
+            Event::UserEvent(Msg::From(_, msg)) => {
+                if let Msg::VideoFull(on) = *msg {
+                    set_full(&window, on);
+                }
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
             _ => {}
         }
@@ -1055,7 +1509,7 @@ fn run_app(url: String) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Save the session, and forget history if the user asked for that.
-fn finish(tabs: &[Tab], active: usize) {
+fn finish<'a>(tabs: impl IntoIterator<Item = &'a Tab>, active: usize) {
     save(tabs, active);
     let mut cfg = load_cfg();
     if !private() && text(&cfg, "clearexit", "off") == "on" {
@@ -1091,22 +1545,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Must be set before the first web view; WebView2 adds these to its own settings.
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", engine_state(&load_cfg()));
     BOOKBAR.store(text(&load_cfg(), "bookbar", "off") == "on", Ordering::Relaxed);
+    VTABS.store(text(&load_cfg(), "vtabs", "off") == "on", Ordering::Relaxed);
 
     if let Some(url) = std::env::args().find_map(|a| a.strip_prefix("--app=").filter(|u| app_url(u)).map(str::to_string)) {
         return run_app(url);
     }
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("Rusty Browser")
-        .with_decorations(false)
-        .with_inner_size(LogicalSize::new(1100.0, 750.0))
-        .build(&event_loop)?;
     let proxy = event_loop.create_proxy();
-
-    let toolbar = chrome(&window, &proxy, layout(&window).0, "", backdrop(&window, &load_cfg()))?;
-    // The menu is its own small view on top of the page, and only exists while open.
-    let mut popup: Option<(WebView, Window)> = None;
 
     let mut cfg = load_cfg();
     let on_start = text(&cfg, "onstart", "restore");
@@ -1124,26 +1570,115 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     // A link clicked elsewhere (when Rusty is the default browser).
-    if let Some(url) = std::env::args().nth(1).filter(|a| is_web(a)) {
+    if let Some(url) = std::env::args().skip(1).find(|a| is_web(a)) {
         tabs[active].url = url;
     }
     let mut next_id = tabs.len() as u32;
-    // Live pages, least recently used first. The last one is on screen.
-    let mut views: Vec<(u32, WebView)> = vec![(tabs[active].id, open_page(&window, &proxy, &tabs[active], &cfg)?)];
-    let mut menu = false;
-    let mut section = String::new();
-    let mut full = false;
+    let mut first = drag::Win::new(&event_loop, &proxy, next_id, &cfg)?;
+    next_id += 1;
+    let tx = Tx { proxy: proxy.clone(), from: first.key };
+    first.views.push((tabs[active].id, open_page(&first.window, &tx, &tabs[active], &cfg)?));
+    (first.tabs, first.active) = (tabs, active);
+    // Tell the person when GitHub has a newer release than this one.
+    if !extra() {
+        let news = Tx { proxy: proxy.clone(), from: first.key };
+        std::thread::spawn(move || {
+            let mut curl = std::process::Command::new("curl.exe");
+            curl.args(["-sf", "--max-time", "5", "-A", "Rusty", "https://api.github.com/repos/lavaisepic/Rusty-Browser/releases/latest"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                curl.creation_flags(NO_WINDOW);
+            }
+            let Ok(out) = curl.output() else { return };
+            let Ok(release) = serde_json::from_slice::<Value>(&out.stdout) else { return };
+            let number = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>();
+            let tag = release["tag_name"].as_str().unwrap_or("");
+            if number(tag) > number(env!("CARGO_PKG_VERSION")) {
+                let _ = news.send_event(Msg::Notice(format!("Rusty {tag} is out: github.com/lavaisepic/Rusty-Browser/releases")));
+            }
+        });
+    }
+    let mut wins = vec![first];
+    let mut dragging: Option<drag::Drag> = None;
     let mut last = String::new();
-    // A login waiting for "Save password", and which saved one to fill next.
-    let mut pending: Option<passwords::Login> = None;
-    let mut next_fill = 0;
+    // The extension waiting for "Add extension" or "Cancel".
+    let mut offer: Option<Value> = None;
+    // What the engine last said is installed; every window's toolbar shows it.
+    let mut extensions: Vec<Value> = Vec::new();
     let mut downloads: Vec<Download> = Vec::new();
     let mut told = std::time::Instant::now();
-    // The page that last opened the password panel by itself.
-    let mut asked = String::new();
-
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
+        drag::tick(&mut dragging, &mut wins, target, &proxy, &mut next_id, &cfg);
+        if dragging.is_some() {
+            *control_flow = ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(16));
+        }
+
+        // Find the window this is about. `src` is who sent a message.
+        let (at, src, event) = match event {
+            Event::UserEvent(Msg::From(src, msg)) => {
+                let found = wins.iter().position(|w| w.key == src || w.tabs.iter().any(|t| t.id == src));
+                // Downloads outlive the tab that started them.
+                let found = found.or_else(|| matches!(*msg, Msg::Progress(..) | Msg::Done(_) | Msg::Notice(_)).then_some(0));
+                let Some(at) = found else { return };
+                // If the sender has closed, its window answers instead.
+                let alive = wins.iter().any(|w| w.key == src || w.tabs.iter().any(|t| t.id == src));
+                let src = if alive { src } else { wins.get(at).map_or(src, |w| w.key) };
+                (at, src, Event::UserEvent(*msg))
+            }
+            Event::WindowEvent { window_id, .. } => {
+                let found = wins.iter().position(|w| w.window.id() == window_id || w.popup.as_ref().is_some_and(|p| p.1.id() == window_id));
+                let Some(at) = found else { return };
+                (at, wins[at].key, event)
+            }
+            _ => return,
+        };
+        if at >= wins.len() {
+            return;
+        }
+
+        // Things that involve more than one window.
+        let command = match &event {
+            Event::UserEvent(Msg::Command(c)) => c.as_str(),
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if *window_id == wins[at].window.id() => "closewin",
+            _ => "",
+        };
+        if command == "exit" || (command == "closewin" && wins.len() == 1) {
+            finish(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        if command == "closewin" {
+            wins.remove(at);
+            save(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
+            return;
+        }
+        if command == "newwin" && !private() {
+            match drag::Win::new(target, &proxy, next_id, &cfg) {
+                Ok(mut new) => {
+                    new.tabs.push(Tab::new(next_id + 1, ""));
+                    let _ = proxy.send_event(Msg::From(new.key, Box::new(Msg::Command("sel:0".into()))));
+                    next_id += 2;
+                    wins.push(new);
+                }
+                Err(e) => eprintln!("could not open window: {e}"),
+            }
+            let _ = proxy.send_event(Msg::From(wins[at].key, Box::new(Msg::Command("closemenu".into()))));
+            return;
+        }
+        if let Some(tab) = command.strip_prefix("detach:").and_then(|i| i.parse().ok()) {
+            if dragging.is_none() && wins[at].tabs.iter().any(|t| t.id == tab) {
+                let key = wins[at].key;
+                dragging = drag::start(tab, key, &mut wins, target, &proxy, &mut next_id, &cfg);
+                *control_flow = ControlFlow::Poll;
+            }
+            return;
+        }
+
+        // Take that window out while handling the event, and put it back afterwards.
+        let drag::Win { key, window, toolbar, mut popup, mut views, mut tabs, mut active, mut menu, mut section, mut full, mut dropped, mut pending, mut next_fill, mut asked, mut held } = wins.remove(at);
+        let proxy = Tx { proxy: proxy.clone(), from: src };
         let (mut switch, mut redraw, mut arrange) = (false, false, false);
         let mut result = Ok(());
 
@@ -1153,12 +1688,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let n = tabs.len();
                 let cmd = match k.as_str() {
                     "t" => "new".to_string(),
+                    "f" => {
+                        menu = false;
+                        arrange = true;
+                        result = toolbar.focus().and_then(|_| toolbar.evaluate_script("openFind()"));
+                        String::new()
+                    }
+                    "reopen" => {
+                        if let Some(url) = CLOSED.with(|c| c.borrow_mut().pop()) {
+                            let _ = proxy.send_event(Msg::Open(url));
+                        }
+                        String::new()
+                    }
+                    d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
+                        let i = if d == "9" { n - 1 } else { d.parse::<usize>().unwrap_or(1) - 1 };
+                        if i < n { format!("sel:{i}") } else { String::new() }
+                    }
                     "away" => "closemenu".to_string(),
                     "h" => "show:history".to_string(),
                     "j" => "show:downloads".to_string(),
                     "delete" => "show:clear".to_string(),
                     "d" => "mark".to_string(),
                     "full" => "full".to_string(),
+                    "pageup" => format!("move:{active},{}", active.saturating_sub(1)),
+                    "pagedown" => format!("move:{active},{}", active + 1),
                     "w" if n > 1 => format!("close:{active}"),
                     "tab" => format!("sel:{}", (active + 1) % n),
                     "prev" => format!("sel:{}", (active + n - 1) % n),
@@ -1173,6 +1726,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::UserEvent(Msg::Command(cmd))
             }
             other => other,
+        };
+
+        let event = match event {
+            Event::UserEvent(Msg::AddStore(id)) if id == tabs[active].id => Event::UserEvent(Msg::Command(format!("addstore:{}", tabs[active].url))),
+            other => other,
+        };
+
+        // Settings, bookmarks and downloads show in every window.
+        let shared = match &event {
+            Event::UserEvent(Msg::Command(c)) if c.starts_with("set:") || c.starts_with("mark") || c.starts_with("unmark") => Some(true),
+            Event::UserEvent(Msg::Progress(..) | Msg::Extensions(_)) => Some(false),
+            Event::UserEvent(Msg::Command(c)) if c.starts_with("extpin:") => Some(false),
+            Event::UserEvent(Msg::Command(c)) if c == "sitemute" || c.starts_with("sound:") => Some(false),
+            _ => None,
         };
 
         match event {
@@ -1195,13 +1762,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             switch = true;
                         }
                     }
+                    "move" => {
+                        let ends = arg.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                        if let Some((from, to)) = ends {
+                            if move_tab(&mut tabs, from, to) {
+                                active = to;
+                                switch = true;
+                            }
+                        }
+                    }
                     "close" => {
                         if let Some(i) = index {
-                            let gone = tabs.remove(i).id;
-                            views.retain(|v| v.0 != gone);
+                            let tab = tabs.remove(i);
+                            if !private() && !tab.url.is_empty() {
+                                CLOSED.with(|c| c.borrow_mut().push(tab.url.clone()));
+                            }
+                            let gone = tab.id;
+                            // Its page stays until the next one is up (see `held`), but goes quiet now.
+                            #[cfg(windows)]
+                            if let Some((_, view)) = views.iter().find(|v| v.0 == gone) {
+                                if let Err(e) = set_muted(view, true) {
+                                    eprintln!("could not mute: {e}");
+                                }
+                            }
                             if tabs.is_empty() {
-                                finish(&[], 0);
-                                *control_flow = ControlFlow::Exit;
+                                // Returning drops this window.
+                                if wins.is_empty() {
+                                    finish(&[], 0);
+                                    *control_flow = ControlFlow::Exit;
+                                } else {
+                                    save(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
+                                }
                                 return;
                             }
                             if i < active || active == tabs.len() {
@@ -1258,7 +1849,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     "newwin" | "private" => {
                         let flag = if name == "private" { "--private" } else { "--window" };
-                        if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(flag).spawn()) {
+                        if let Err(e) = open_window(flag, "") {
                             eprintln!("could not open window: {e}");
                         }
                         (menu, arrange, redraw) = (false, true, true);
@@ -1280,12 +1871,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     "full" => {
                         full = !full;
-                        window.set_fullscreen(full.then_some(tao::window::Fullscreen::Borderless(None)));
+                        set_full(&window, full);
                         (menu, arrange, redraw) = (false, true, true);
                     }
                     "find" => {
+                        menu = false;
+                        arrange = true;
+                        result = toolbar.focus().and_then(|_| toolbar.evaluate_script(&format!("openFind({})", serde_json::json!(arg))));
+                    }
+                    "findin" | "findstep" => {
+                        // "findin:text" starts a search; "findstep:1,text" or "findstep:-1,text" moves.
+                        let (step, term) = if name == "findin" { (0, arg) } else { arg.split_once(',').map_or((1, ""), |(a, b)| (a.parse().unwrap_or(1), b)) };
                         if let Some(p) = page {
-                            result = p.evaluate_script(&format!("window.find({},false,false,true)", serde_json::json!(arg)));
+                            let back = Tx { proxy: proxy.proxy.clone(), from: key };
+                            let js = format!("{}({},{step})", FIND.trim_end(), serde_json::json!(term));
+                            result = p.evaluate_script_with_callback(&js, move |n| {
+                                let _ = back.send_event(Msg::Command(format!("findn:{n}")));
+                            });
+                        }
+                    }
+                    "findn" => result = toolbar.evaluate_script(&format!("found({arg})")),
+                    "findend" => {
+                        if let Some(p) = page {
+                            result = p.evaluate_script(&format!("{}('',0)", FIND.trim_end())).and_then(|_| p.focus());
                         }
                     }
                     "reveal" => {
@@ -1321,18 +1929,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             (_, None) => Some("No data folder found."),
                             _ if BUSY.swap(true, Ordering::Relaxed) => Some("An extension is already being added."),
                             (Some(id), Some(dir)) => {
-                                let done = proxy.clone();
+                                let done = Tx { proxy: proxy.proxy.clone(), from: key };
+                                // The prompt opens at once; the details follow the download.
+                                let name = if arg == tabs[active].url { tabs[active].title.replace(" - Chrome Web Store", "") } else { "the extension".into() };
+                                offer = Some(serde_json::json!({ "name": name }));
+                                section = "add".to_string();
+                                (menu, arrange, redraw) = (true, true, true);
                                 std::thread::spawn(move || {
-                                    match store::fetch(&id, &dir) {
-                                        Ok(Some(folder)) => {
-                                            let _ = done.send_event(Msg::ExtPicked(folder));
-                                            let _ = done.send_event(Msg::Command("show:extensions".into()));
+                                    let details = match store::fetch(&id, &dir) {
+                                        Ok((folder, name, manifest)) => {
+                                            let (icon, sites) = extension_looks(&folder.display().to_string());
+                                            serde_json::json!({ "id": id, "name": name, "folder": folder, "icon": icon, "sites": sites, "perms": manifest["permissions"] })
                                         }
-                                        Ok(None) => {}
-                                        Err(e) => {
-                                            rfd::MessageDialog::new().set_title("Rusty").set_description(e).show();
-                                        }
-                                    }
+                                        Err(e) => serde_json::json!({ "error": e }),
+                                    };
+                                    let _ = done.send_event(Msg::Offer(details));
                                     BUSY.store(false, Ordering::Relaxed);
                                 });
                                 None
@@ -1504,7 +2115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "reset" => {
                         cfg = load_cfg();
                         if let Some(all) = cfg.as_object_mut() {
-                            all.retain(|k, _| ["marks", "history", "downloads", "extfolders", "extoff"].contains(&k.as_str()));
+                            all.retain(|k, _| ["marks", "history", "downloads", "extfolders", "extoff", "extpins"].contains(&k.as_str()));
                         }
                         store(&cfg);
                         BOOKBAR.store(false, Ordering::Relaxed);
@@ -1513,6 +2124,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("could not change startup: {e}");
                         }
                         (arrange, redraw) = (true, true);
+                    }
+                    #[cfg(windows)]
+                    "extyes" => {
+                        let ready = offer.take().and_then(|o| Some((o["folder"].as_str()?.to_string(), o["id"].as_str()?.to_string())));
+                        if let (Some((folder, id)), Some(dir)) = (ready, extensions_dir()) {
+                            let _ = match store::keep(std::path::Path::new(&folder), &dir, &id) {
+                                Ok(target) => proxy.send_event(Msg::ExtPicked(target)),
+                                Err(e) => proxy.send_event(Msg::Notice(e)),
+                            };
+                        }
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "extno" => {
+                        offer = None;
+                        (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "extpin" => {
+                        cfg = load_cfg();
+                        let mut pins = cfg["extpins"].as_array().cloned().unwrap_or_default();
+                        let before = pins.len();
+                        pins.retain(|p| *p != arg);
+                        if pins.len() == before {
+                            pins.push(arg.into());
+                        }
+                        cfg["extpins"] = pins.into();
+                        store(&cfg);
+                        redraw = true;
                     }
                     "unhist" => {
                         cfg = load_cfg();
@@ -1549,9 +2187,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         store(&cfg);
                         redraw = true;
                     }
-                    "exit" => {
-                        finish(&tabs, active);
-                        *control_flow = ControlFlow::Exit;
+                    "suggest" => {
+                        let now = load_cfg();
+                        if !private() && text(&now, "suggest", "on") == "on" {
+                            if let Some(url) = suggest_url(&now, arg) {
+                                fetch_suggestions(proxy.clone(), arg.to_string(), url);
+                            }
+                        }
+                    }
+                    "drop" => {
+                        // "x,y,width,height" of the suggestion box, or 0 when it closes.
+                        let numbers: Vec<f64> = arg.split(',').filter_map(|v| v.parse().ok()).collect();
+                        let panel: Option<[f64; 4]> = numbers.try_into().ok();
+                        dropped = panel.map_or(0.0, |p| p[1] + p[3] + 1.0);
+                        // Trimmed before it grows, so the website is never covered, even for a moment.
+                        #[cfg(windows)]
+                        if let Err(e) = shape(&toolbar, window.scale_factor(), panel) {
+                            eprintln!("could not shape the suggestions: {e}");
+                        }
+                        result = toolbar.set_bounds(toolbar_area(&window, dropped));
+                        #[cfg(windows)]
+                        if dropped > 0.0 {
+                            if let Err(e) = raise(&toolbar) {
+                                eprintln!("could not show suggestions: {e}");
+                            }
+                        }
                     }
                     "closemenu" => {
                         if menu {
@@ -1572,8 +2232,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         (menu, arrange, redraw) = (false, true, true);
                     }
                     "menu" => {
+                        menu = !(menu && section.is_empty());
                         section.clear();
-                        menu = !menu;
                         arrange = true;
                         redraw = true;
                     }
@@ -1585,6 +2245,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 d.5 = 2;
                             }
                             (arrange, redraw) = (true, true);
+                        }
+                    }
+                    "sound" => {
+                        cfg = load_cfg();
+                        let wanted = arg.parse::<u32>().ok();
+                        if let Some(tab) = tabs.iter_mut().find(|t| Some(t.id) == wanted) {
+                            tab.muted = !muted(tab, &cfg);
+                            if !tab.muted {
+                                mute_site(&mut cfg, &tab.url, false);
+                                store(&cfg);
+                            }
+                            redraw = true;
+                        }
+                    }
+                    "sitemute" => {
+                        cfg = load_cfg();
+                        let on = !muted(&tabs[active], &cfg);
+                        tabs[active].muted = false;
+                        mute_site(&mut cfg, &tabs[active].url, on);
+                        store(&cfg);
+                        redraw = true;
+                    }
+                    #[cfg(windows)]
+                    "sitedata" => {
+                        if let Some(p) = page.filter(|_| is_web(&tabs[active].url)) {
+                            if let Err(e) = clear_site(p, &tabs[active].url) {
+                                eprintln!("could not delete site data: {e}");
+                            }
+                            (menu, arrange, redraw) = (false, true, true);
+                        }
+                    }
+                    #[cfg(windows)]
+                    "ctx" => {
+                        let pick = arg.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<i32>().ok()?)));
+                        if let Some((seq, command)) = pick {
+                            // The page needs the keyboard back before it can copy or paste.
+                            let back = if context::from_toolbar() { Some(&toolbar) } else { page };
+                            if let Some(view) = back {
+                                result = view.focus();
+                            }
+                            context::choose(seq, command);
+                            (menu, arrange, redraw) = (false, true, true);
                         }
                     }
                     "panel" => {
@@ -1599,6 +2301,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 cfg[k] = v.into();
                                 if k == "bookbar" {
                                     BOOKBAR.store(v == "on", Ordering::Relaxed);
+                                }
+                                if k == "vtabs" {
+                                    VTABS.store(v == "on", Ordering::Relaxed);
                                 }
                                 #[cfg(windows)]
                                 {
@@ -1632,6 +2337,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _ => {}
                 }
             }
+            Event::UserEvent(Msg::Suggest(typed, list)) => {
+                result = toolbar.evaluate_script(&format!("suggest({},{})", serde_json::json!(typed), serde_json::json!(list)));
+            }
+            Event::UserEvent(Msg::Refresh(layout_too)) => {
+                (redraw, arrange) = (true, layout_too);
+                #[cfg(windows)]
+                if layout_too {
+                    for (_, view) in &views {
+                        if let Err(e) = apply(view, &cfg) {
+                            eprintln!("could not apply setting: {e}");
+                        }
+                    }
+                }
+            }
             Event::UserEvent(Msg::Url(id, url)) => {
                 let url = if url.starts_with("data:") || url.starts_with("about:") { String::new() } else { url };
                 if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
@@ -1654,9 +2373,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            Event::UserEvent(Msg::Audio | Msg::History) => redraw = true,
+            Event::UserEvent(Msg::Offer(details)) => {
+                offer = Some(details);
+                section = "add".to_string();
+                (menu, arrange, redraw) = (true, true, true);
+            }
+            Event::UserEvent(Msg::Settle) => arrange = true,
+            #[cfg(windows)]
+            Event::UserEvent(Msg::Context(seq)) => {
+                if context::claim(seq, key, src == key) {
+                    (menu, section) = (true, "ctx".to_string());
+                    (arrange, redraw) = (true, true);
+                }
+            }
             Event::UserEvent(Msg::VideoFull(on)) => {
                 full = on;
-                window.set_fullscreen(full.then_some(tao::window::Fullscreen::Borderless(None)));
+                set_full(&window, full);
                 (menu, arrange, redraw) = (false, true, true);
             }
             Event::UserEvent(Msg::Progress(key, name, got, total, state)) => {
@@ -1797,22 +2530,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 store(&cfg);
                 let _ = proxy.send_event(Msg::Command("extlist".into()));
             }
-            Event::UserEvent(Msg::Extensions(list)) if tabs[active].url == "rusty:settings" => {
-                let list: Vec<Value> = list
+            Event::UserEvent(Msg::Extensions(list)) => {
+                extensions = list
                     .into_iter()
-                    .map(|(id, name, on)| {
-                        let page = cfg["extfolders"][id.as_str()].as_str().and_then(extension_page);
-                        serde_json::json!({ "id": id, "name": name, "on": on, "page": page })
+                    .filter_map(|(id, name, on)| {
+                        let folder = cfg["extfolders"][id.as_str()].as_str().map(str::to_string);
+                        #[cfg(windows)]
+                        let folder = folder.or_else(|| views.last().and_then(|v| installed_folder(&v.1, &id)));
+                        let folder = folder?;
+                        let page = extension_page(&folder);
+                        let (icon, sites) = extension_looks(&folder);
+                        Some(serde_json::json!({ "id": id, "name": name, "on": on, "page": page, "icon": icon, "sites": sites }))
                     })
                     .collect();
-                if let Some((_, p)) = views.last() {
-                    result = p.evaluate_script(&format!("showExtensions({})", Value::from(list)));
+                redraw = true;
+                if tabs[active].url == "rusty:settings" {
+                    if let Some((_, p)) = views.last() {
+                        result = p.evaluate_script(&format!("showExtensions({})", serde_json::json!(extensions)));
+                    }
                 }
             }
             Event::UserEvent(Msg::Notice(message)) if tabs[active].url == "rusty:settings" => {
                 if let Some((_, p)) = views.last() {
                     result = p.evaluate_script(&format!("notice({})", serde_json::json!(message)));
                 }
+            }
+            Event::UserEvent(Msg::Notice(message)) => {
+                std::thread::spawn(move || {
+                    rfd::MessageDialog::new().set_title("Rusty").set_description(message).show();
+                });
             }
             Event::UserEvent(Msg::Open(url)) => {
                 tabs.push(Tab::new(next_id, &url));
@@ -1823,15 +2569,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } if window_id == window.id() => arrange = true,
             Event::WindowEvent { window_id, event: WindowEvent::Moved(_), .. } if window_id == window.id() && menu => (menu, arrange) = (false, true),
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => (menu, arrange) = (false, true),
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                finish(&tabs, active);
-                *control_flow = ControlFlow::Exit;
-            }
             _ => {}
         }
 
         if switch {
             menu = false;
+            dropped = 0.0;
+            result = result.and(toolbar.evaluate_script("window.closeSuggest&&closeSuggest();window.closeFind&&closeFind()"));
+            for (_, p) in &views {
+                result = result.and(p.evaluate_script("window.CSS&&CSS.highlights&&(CSS.highlights.delete('rf'),CSS.highlights.delete('rc'))"));
+            }
             let id = tabs[active].id;
             if let Some(i) = views.iter().position(|v| v.0 == id) {
                 let view = views.remove(i);
@@ -1844,8 +2591,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             arrange = true;
             redraw = true;
+            held = Some(std::time::Instant::now() + HOLD);
+            // Addressed to the window: the tab that asked may be the one just closed.
+            let later = Tx { proxy: proxy.proxy.clone(), from: key };
+            std::thread::spawn(move || {
+                std::thread::sleep(HOLD);
+                let _ = later.send_event(Msg::Settle);
+            });
         }
         if arrange {
+            let holding = held.is_some_and(|until| std::time::Instant::now() < until);
+            // Closed tabs' pages.
+            if !holding {
+                views.retain(|v| tabs.iter().any(|t| t.id == v.0));
+            }
             // Unload the oldest tabs, but never the one on screen or one playing sound.
             let mut keep = text(&cfg, "keep", "2").parse().unwrap_or(2).max(1);
             if views.iter().any(|v| playing(&v.1)) {
@@ -1855,7 +2614,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if downloads.iter().any(|d| d.5 == 0) {
                 keep = usize::MAX;
             }
-            let mut spare = views.len().saturating_sub(keep);
+            let mut spare = if holding { 0 } else { views.len().saturating_sub(keep) };
             views.retain(|(id, view)| {
                 if spare == 0 || *id == tabs[active].id || playing(view) {
                     return true;
@@ -1866,20 +2625,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let saver = text(&cfg, "saver", "on") == "on";
             let size = window.inner_size();
             let shown = size.width > 0 && size.height > 0;
-            let (top, mut rest) = layout(&window);
+            let (_, mut rest) = layout(&window);
+            let top = toolbar_area(&window, dropped);
             if full {
                 rest.position = dpi::LogicalPosition::new(0.0, 0.0).into();
                 rest.size = size.to_logical::<f64>(window.scale_factor()).into();
+            }
+            #[cfg(windows)]
+            if dropped == 0.0 {
+                if let Err(e) = shape(&toolbar, window.scale_factor(), None) {
+                    eprintln!("could not reset the toolbar shape: {e}");
+                }
             }
             result = result.and(toolbar.set_visible(shown && !full)).and(toolbar.set_bounds(top));
             let zoom = text(&cfg, "zoom", "1").parse().unwrap_or(1.0);
             for (id, p) in views.iter().rev() {
                 let front = shown && *id == tabs[active].id;
-                // A background tab making sound stays "visible", parked off screen.
+                // Hiding the old page now would show bare window until the new one paints.
+                if holding && !front {
+                    continue;
+                }
+                // A background tab making sound is hidden, so the engine stops drawing its video, but never put to sleep.
                 let parked = !front && *id != tabs[active].id && playing(p);
-                let _ = p.set_visible(front || parked);
+                let _ = p.set_visible(front);
                 if front {
                     result = result.and(p.set_bounds(rest)).and(p.zoom(zoom));
+                    #[cfg(windows)]
+                    {
+                        let size = (side() > 0.0 && !full).then(|| (rest.size.to_logical::<f64>(window.scale_factor()).width, rest.size.to_logical::<f64>(window.scale_factor()).height));
+                        if let Err(e) = round_corner(p, window.scale_factor(), size) {
+                            eprintln!("could not round the corner: {e}");
+                        }
+                    }
+                    #[cfg(windows)]
+                    if switch {
+                        if let Err(e) = raise(p) {
+                            eprintln!("could not bring the page forward: {e}");
+                        }
+                    }
                 }
                 if parked {
                     let mut away = rest;
@@ -1899,15 +2682,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if popup.is_none() && shown {
-                match menu_window(&window, target, &proxy) {
+                match menu_window(&window, target, &Tx { proxy: proxy.proxy.clone(), from: key }) {
                     Ok(p) => popup = Some(p),
                     Err(e) => eprintln!("could not open menu: {e}"),
                 }
             }
             menu &= shown;
+            #[cfg(windows)]
+            {
+                if section == "ctx" {
+                    menu &= context::is_open(key);
+                }
+                if !(menu && section == "ctx") {
+                    context::cancel(key);
+                }
+            }
             if let Some((view, pop)) = &popup {
                 if menu {
-                    place(&window, pop);
+                    if section == "ctx" {
+                        #[cfg(windows)]
+                        if let Some(script) = context::place(&window, pop) {
+                            result = result.and(view.evaluate_script(&script));
+                        }
+                    } else {
+                        let left = if text(&cfg, "homebtn", "on") == "off" { 106.0 } else { 142.0 };
+                        place(&window, pop, matches!(section.as_str(), "site" | "add").then_some(left));
+                    }
                     pop.set_visible(true);
                     if section != "pw" {
                         result = result.and(view.focus());
@@ -1921,8 +2721,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        #[cfg(windows)]
+        if redraw || arrange {
+            for (id, view) in &views {
+                if let Some(tab) = tabs.iter().find(|t| t.id == *id) {
+                    if let Err(e) = set_muted(view, muted(tab, &cfg)) {
+                        eprintln!("could not mute: {e}");
+                    }
+                }
+            }
+        }
         if redraw {
-            let titles: Vec<(u32, &str, &str, u8)> = tabs.iter().map(|t| (t.id, t.title.as_str(), t.url.as_str(), t.group)).collect();
+            // Any bare patch of window is then the theme's colour, not white.
+            window.set_background_color(Some(backdrop(&window, &cfg)));
+            // The last number is the speaker on the tab: 0 none, 1 playing, 2 muted.
+            let titles: Vec<(u32, &str, &str, u8, u8)> = tabs
+                .iter()
+                .map(|t| {
+                    let on = views.iter().any(|v| v.0 == t.id && playing(&v.1));
+                    let sound = if muted(t, &cfg) && (on || t.muted) { 2 } else { u8::from(on) };
+                    (t.id, t.title.as_str(), t.url.as_str(), t.group, sound)
+                })
+                .collect();
             let script = format!(
                 "render({}, {active}, {}, {cfg}, {menu}, {})",
                 serde_json::json!(titles),
@@ -1931,8 +2751,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             let site = passwords::origin(&tabs[active].url);
             let names: Vec<String> = passwords::load().unwrap_or_default().into_iter().filter(|l| Some(&l.0) == site.as_ref()).map(|l| l.1).collect();
-            let key = format!(";setKey({},{},{},{});{}", serde_json::json!(pending.as_ref().map(|l| &l.0)), serde_json::json!(names), serde_json::json!(pending.as_ref().map(|l| &l.1)), serde_json::json!(pending.as_ref().map(|l| &l.2)), dl_script(&downloads));
-            result = result.and(toolbar.evaluate_script(&format!("{script}{key}")));
+            let key = format!(";setExtensions({});setOffer({});setKey({},{},{},{});{}", serde_json::json!((!private()).then_some(&extensions)), serde_json::json!(offer), serde_json::json!(pending.as_ref().map(|l| &l.0)), serde_json::json!(names), serde_json::json!(pending.as_ref().map(|l| &l.1)), serde_json::json!(pending.as_ref().map(|l| &l.2)), dl_script(&downloads));
+            let (back, forward) = views.iter().find(|v| v.0 == tabs[active].id).map_or((false, false), |v| history(&v.1));
+            let reload = !tabs[active].url.is_empty() && internal(&tabs[active].url).is_none();
+            result = result.and(toolbar.evaluate_script(&format!("{script}{key};setNav({back},{forward},{reload})")));
             if internal(&tabs[active].url).is_some() {
                 if let Some((_, p)) = views.last() {
                     result = result.and(p.evaluate_script(&script));
@@ -1946,14 +2768,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             window.set_title(&format!("{} - Rusty Browser", tabs[active].title));
         }
-        let urls: Vec<&str> = tabs.iter().map(|t| t.url.as_str()).collect();
-        let now = format!("{active} {urls:?}");
-        if redraw && now != last {
-            save(&tabs, active);
-            last = now;
-        }
         if let Err(e) = result {
             eprintln!("webview error: {e}");
+        }
+        wins.insert(at, drag::Win { key, window, toolbar, popup, views, tabs, active, menu, section, full, dropped, pending, next_fill, asked, held });
+        if let Some(layout_too) = shared {
+            for other in wins.iter().filter(|w| w.key != key) {
+                let _ = proxy.proxy.send_event(Msg::From(other.key, Box::new(Msg::Refresh(layout_too))));
+            }
+        }
+        if redraw {
+            let urls: Vec<&str> = wins.iter().flat_map(|w| &w.tabs).map(|t| t.url.as_str()).collect();
+            let now = format!("{} {urls:?}", wins[0].active);
+            if now != last {
+                save(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
+                last = now;
+            }
         }
     })
 }
@@ -1978,6 +2808,32 @@ mod tests {
         assert!(!app_url("file:///c:/x"));
         assert_eq!(app_name("A/B: c?."), "A B  c");
         assert_eq!(app_name("..."), "Web app");
+    }
+
+    #[test]
+    fn suggestions() {
+        let cfg = serde_json::json!({});
+        assert_eq!(suggest_url(&cfg, "rust lang").unwrap(), "https://duckduckgo.com/ac/?type=list&q=rust%20lang");
+        for private in ["example.com/a?token=1", "http://x", "localhost:3000", ""] {
+            assert_eq!(suggest_url(&cfg, private), None);
+        }
+        assert_eq!(parse_suggestions(br#"["r",["rust","ruby"]]"#), ["rust", "ruby"]);
+        assert!(parse_suggestions(b"<html>").is_empty());
+    }
+
+    #[test]
+    fn moving_tabs() {
+        let mut tabs = vec![Tab::new(0, ""), Tab::new(1, ""), Tab::new(2, "")];
+        assert!(move_tab(&mut tabs, 0, 2));
+        assert_eq!(tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2, 0]);
+        assert!(!move_tab(&mut tabs, 2, 3));
+    }
+
+    #[test]
+    fn strip_places() {
+        assert_eq!(drag::slot(-50.0, 1100.0, 3), 0);
+        assert_eq!(drag::slot(300.0, 1100.0, 3), 1);
+        assert_eq!(drag::slot(5000.0, 1100.0, 3), 2);
     }
 
     #[test]
