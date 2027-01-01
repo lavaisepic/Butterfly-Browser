@@ -31,11 +31,20 @@ impl Win {
     /// A window with no tabs yet.
     pub fn new(target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, key: u32, cfg: &Value) -> Result<Win, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
-            .with_title("Rusty Browser")
+            .with_title("Butterfly")
             .with_decorations(false)
             .with_inner_size(LogicalSize::new(1100.0, 750.0))
             .build(target)?;
         window.set_background_color(Some(backdrop(&window, cfg)));
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::{IconExtWindows, WindowExtWindows};
+            // 1 is the icon build.rs puts in the program.
+            if let Ok(icon) = tao::window::Icon::from_resource(1, None) {
+                window.set_window_icon(Some(icon.clone()));
+                window.set_taskbar_icon(Some(icon));
+            }
+        }
         #[cfg(windows)]
         {
             use tao::platform::windows::WindowExtWindows;
@@ -104,7 +113,7 @@ fn mouse() -> Option<(i32, i32, bool)> {
 
 /// How many windows are in front of this one, to pick the top one where two overlap.
 #[cfg(windows)]
-fn depth(window: &Window) -> usize {
+pub(super) fn depth(window: &Window) -> usize {
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
@@ -112,7 +121,7 @@ fn depth(window: &Window) -> usize {
     std::iter::successors(Some(first), |h| unsafe { GetWindow(*h, GW_HWNDPREV).ok() }).take(5000).count()
 }
 #[cfg(not(windows))]
-fn depth(_: &Window) -> usize {
+pub(super) fn depth(_: &Window) -> usize {
     0
 }
 

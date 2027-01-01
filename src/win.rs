@@ -88,11 +88,11 @@ pub fn crypt(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     }
 }
 
-/// True when another Rusty process is open. Call once: it also marks this one.
+/// True when another Butterfly process is open. Call once: it also marks this one.
 pub fn already_running() -> bool {
     unsafe {
         // The handle is deliberately never closed; Windows frees it when we exit.
-        let _mutex = CreateMutexW(None, false, w!("RustyBrowserRunning"));
+        let _mutex = CreateMutexW(None, false, w!("ButterflyRunning"));
         GetLastError() == ERROR_ALREADY_EXISTS
     }
 }
@@ -124,7 +124,7 @@ pub fn shortcuts(name: &str, reinstall: bool, exe: &Path, args: &str, icon: Opti
             let mut file = dir.join(format!("{name}.lnk"));
             // Never overwrite somebody else's shortcut.
             if file.exists() && !reinstall {
-                file = dir.join(format!("{name} (Rusty).lnk"));
+                file = dir.join(format!("{name} (Butterfly).lnk"));
             }
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             link.SetPath(&HSTRING::from(exe.as_os_str()))?;

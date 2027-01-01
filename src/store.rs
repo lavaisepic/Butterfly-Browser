@@ -99,7 +99,7 @@ mod windows_only {
         std::fs::create_dir_all(extensions).map_err(|e| e.to_string())?;
         let target = extensions.join(id);
         if target.exists() {
-            std::fs::remove_dir_all(&target).map_err(|e| format!("Close Rusty and try again: {e}"))?;
+            std::fs::remove_dir_all(&target).map_err(|e| format!("Close Butterfly and try again: {e}"))?;
         }
         std::fs::rename(unpacked, &target).map_err(|e| e.to_string())?;
         if let Some(work) = unpacked.parent() {

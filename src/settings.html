@@ -67,19 +67,19 @@
     spinner: ['Loading spinner', 'Covers a page while it loads', onoff('on')],
     popups: ['Pop-ups', '', pick('tabs', ['tabs', 'Open in a tab'], ['block', 'Block'])],
     remember: ['Remember browsing history', '', onoff('on')],
-    clearexit: ['Delete history when Rusty closes', '', onoff('off')],
+    clearexit: ['Delete history when Butterfly closes', '', onoff('off')],
     js: ['JavaScript', 'Many sites break without it', onoff('on')],
     camera: ['Camera', '', ask], mic: ['Microphone', '', ask], location: ['Location', '', ask], notifications: ['Notifications', '', ask],
-    onstart: ['When Rusty opens', '', pick('restore', ['restore', 'Continue where you left off'], ['new', 'Open a new tab'], ['page', 'Open specific pages'])],
+    onstart: ['When Butterfly opens', '', pick('restore', ['restore', 'Continue where you left off'], ['new', 'Open a new tab'], ['page', 'Open specific pages'])],
     startpages: ['Pages to open', 'One address per line', { type: 'area', def: '' }],
-    autostart: ['Start Rusty when Windows starts', '', onoff('off')],
+    autostart: ['Start Butterfly when Windows starts', '', onoff('off')],
     lang: ['Translate pages into', 'Used by Translate in the menu', pick('', ['', 'Same as Windows'], ['en', 'English'], ['ar', 'العربية'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['tr', 'Türkçe'], ['ru', 'Русский'], ['hi', 'हिन्दी'], ['zh-CN', '中文'], ['ja', '日本語'])],
     spell: ['Spell check', 'Applies to new tabs', onoff('on')],
     showdl: ['Show downloads when they finish', '', onoff('off')],
     focus: ['Highlight the focused item', 'Applies to new tabs', onoff('off')],
     swipe: ['Swipe to go back and forward', 'Touch screens', onoff('on')],
     pinch: ['Pinch to zoom', '', onoff('on')],
-    motion: ['Reduce animations in Rusty', '', onoff('off')],
+    motion: ['Reduce animations in Butterfly', '', onoff('off')],
     mute: ['Mute all sites', '', onoff('off')],
   };
   const button = (text, run) => el('button', { className: 'btn', textContent: text, type: 'button', onclick: run });
@@ -112,7 +112,7 @@
   }
   const card = (...rows) => el('div', { className: 'card' }, ...rows.map(r => typeof r === 'string' ? setting(r) : r));
   const group = (title, ...rows) => [el('h3', { textContent: title }), card(...rows)];
-  const restart = () => act('Restart Rusty', 'Applies settings marked "Needs a restart". Close other Rusty windows first', 'Restart', 'restart');
+  const restart = () => act('Restart Butterfly', 'Applies settings marked "Needs a restart". Close other Butterfly windows first', 'Restart', 'restart');
 
   const clearBox = (value, title, on) => row(title, '', el('input', { type: 'checkbox', className: 'sw clear', value, checked: !!on }));
   const range = el('select', {}, ...[['3600', 'Last hour'], ['86400', 'Last 24 hours'], ['604800', 'Last 7 days'], ['0', 'All time']].map(([v, t]) => new Option(t, v)));
@@ -129,28 +129,28 @@
     site.value = user.value = pass.value = '';
   });
   const folder = el('small', { textContent: 'Your Windows Downloads folder' });
-  const shortcuts = 'Ctrl+T new tab, Ctrl+W close, Ctrl+L address, Ctrl+Tab next tab, Ctrl+F find, Ctrl+P print, Ctrl+H history, Ctrl+J downloads, Ctrl+D bookmark, Ctrl+Shift+Delete delete data, F11 full screen';
+  const shortcuts = 'Ctrl+N new window, Ctrl+T new tab, Ctrl+W close, Ctrl+L address, Ctrl+Tab next tab, Ctrl+F find, Ctrl+P print, Ctrl+H history, Ctrl+J downloads, Ctrl+D bookmark, Ctrl+Shift+Delete delete data, F11 full screen';
   const link = el('input', { type: 'text', placeholder: 'Paste a Chrome Web Store link' });
   link.setAttribute('aria-label', 'Chrome Web Store link');
   const addLink = button('Add', () => { if (link.value.trim()) { send('addstore:' + link.value.trim()); notice('Downloading…'); link.value = ''; } });
   const panes = [
-    ['rec', 'Recommended', 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', [...group('Make it yours', 'theme', 'accent', 'bookbar', 'vtabs', 'search'), ...group('Make it faster', 'saver', 'gpu', 'keep', 'ads', restart()), ...group('Finish setting up', act('Default browser', 'Open links from other apps in Rusty', 'Make default', 'default'))]],
+    ['rec', 'Recommended', 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', [...group('Make it yours', 'theme', 'accent', 'bookbar', 'vtabs', 'search'), ...group('Make it faster', 'saver', 'gpu', 'keep', 'ads', restart()), ...group('Finish setting up', act('Default browser', 'Open links from other apps in Butterfly', 'Make default', 'default'))]],
     ['passwords', 'Passwords and autofill', 'M10.63 9.68L21.18 9.68L23.50 12.00L21.65 13.97L19.97 12.52L18.46 14.09L17.01 12.64L15.51 14.09L14.06 12.64L12.67 14.14L10.70 14.14A5.33 5.33 0 1 1 10.63 9.68zM2.04 12.00a1.65 1.65 0 1 0 3.30 0a1.65 1.65 0 1 0 -3.30 0z', [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
     ['privacy', 'Privacy and security', 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', [...group('Protection', 'tracking', 'ads', 'popups', 'js', act('Private window', 'No history is kept', 'Open', 'private')), ...group('History', 'remember', 'clearexit'), ...group('Site permissions', 'camera', 'mic', 'location', 'notifications'), ...group('Delete browsing data', clearBox('h', 'Browsing history', 1), clearBox('c', 'Cookies and cache (signs you out)'), clearBox('d', 'Download list'), row('History from', '', range), row('', '', wipe))]],
     ['speed', 'Performance', 'M4 18a9 9 0 1 1 16 0M12 14l4-4', [card('spinner', 'saver', 'keep', 'fewer', 'gpu', 'smooth', act('Memory use', 'Shows what each tab and extension is using', 'View', 'taskman'), restart())]],
     ['look', 'Appearance', 'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.5 3-4 0-5-4-9-9-9zM7.5 11h.01M10 7.5h.01M15 7.5h.01', [...group('Colours', 'theme', 'accent', 'forcedark'), ...group('Toolbar and new tab', 'homebtn', 'bookbar', 'vtabs', 'clock', 'links'), ...group('Size and motion', 'zoom', 'motion')]],
     ['search', 'Search engine', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', [card('search', 'searchurl', 'suggest')]],
-    ['default', 'Default browser', 'M3 5h18v14H3zM3 9h18', [card(act('Make Rusty your default browser', 'Opens Windows settings. Choose Rusty Browser there', 'Make default', 'default'))]],
+    ['default', 'Default browser', 'M3 5h18v14H3zM3 9h18', [card(act('Make Butterfly your default browser', 'Opens Windows settings. Choose Butterfly there', 'Make default', 'default'))]],
     ['start', 'On startup', 'M12 3v9M7 6a8 8 0 1 0 10 0', [card('onstart', 'startpages', act('Use the pages open now', '', 'Use current pages', 'usecurrent'), 'autostart')]],
     null,
     ['lang', 'Languages', 'M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 9c2 3 4 5 7 6M12 21l4.5-10 4.5 10M14 17h5', [card('lang', 'spell')]],
     ['downloads', 'Downloads', 'M12 4v11M7 10l5 5 5-5M5 20h14', [card(el('div', { className: 'row' }, el('span', {}, 'Location', folder), button('Change', () => send('dlfolder'))), 'showdl', act('Download list', '', 'Show', 'show:downloads'), act('Downloads folder', '', 'Open', 'downloads'))]],
     ['access', 'Accessibility', 'M12 4h.01M5 8l7 1 7-1M12 9v5l-3 7M12 14l3 7', [card('focus', 'swipe', 'pinch', 'zoom', 'motion')]],
-    ['system', 'System', 'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', [card('gpu', 'mute', act('Proxy settings', 'Uses your Windows settings', 'Open', 'proxy'), act('Rusty data folder', 'Settings, session and extensions', 'Open', 'datafolder'), restart())]],
+    ['system', 'System', 'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', [card('gpu', 'mute', act('Proxy settings', 'Uses your Windows settings', 'Open', 'proxy'), act('Butterfly data folder', 'Settings, session and extensions', 'Open', 'datafolder'), restart())]],
     ['reset', 'Reset settings', 'M4 12a8 8 0 1 0 3-6.2M7 2v4h4', [card(row('Restore default settings', 'Keeps bookmarks, history, passwords and extensions', twice('Reset', () => send('reset'))))]],
     null,
     ['extensions', 'Extensions', 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM16.5 3v8M12.5 7h8', [extList, ...group('Chrome Web Store', el('div', { className: 'row form' }, link, addLink), act('Browse the store', 'Open an extension, then press Add to Chrome on its page', 'Open', 'open:https://chromewebstore.google.com/')), ...group('From a folder', act('Add an extension', 'Pick an unpacked extension folder (the one with manifest.json)', 'Add folder', 'extadd'), row('Extensions from Edge or Chrome', 'Pick the version folder inside the browser\'s User Data\\Default\\Extensions'))]],
-    ['about', 'About Rusty', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Rusty Browser 1.7', 'Built on Microsoft Edge WebView2')), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
+    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly 1.0', 'Built on Microsoft Edge WebView2')), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
   ];
   const aside = document.querySelector('aside'), find = document.getElementById('find');
   let current = 'rec';

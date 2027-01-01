@@ -33,7 +33,8 @@ const named=()=>[...document.querySelectorAll('[id*=ad i],[class*=ad i],[class*=
   const r=e.getBoundingClientRect();
   return r.width>=120&&r.height>=90&&![...e.childNodes].some(useful);
 });
-// A wide one-sided padding or a last grid column with nothing in it.
+// A wide one-sided padding or a last grid column with nothing in it. Nothing gets resized: the page
+// is centered in the space that was being held for the ad.
 const reclaim=()=>{
   if(window!==top||document.fullscreenElement||innerWidth<900)return;
   for(const box of document.querySelectorAll('body,body>*,body>*>*,body>*>*>*,body>*>*>*>*')){
@@ -41,26 +42,44 @@ const reclaim=()=>{
     if(r.width<innerWidth*.6||r.height<innerHeight*.6)continue;
     const s=getComputedStyle(box),left=parseFloat(s.paddingLeft),right=parseFloat(s.paddingRight);
     const x=r.right-right/2;
-    if(right-left>=120&&right<=450&&x<innerWidth&&[.3,.55,.8].every(f=>{const hit=document.elementFromPoint(x,innerHeight*f);return !hit||hit.contains(box)}))set(box,'padding-right',left+'px');
+    if(right-left>=120&&right<=450&&x<innerWidth&&[.3,.55,.8].every(f=>{const hit=document.elementFromPoint(x,innerHeight*f);return !hit||hit.contains(box)})){const half=(left+right)/2+'px';set(box,'padding-left',half);set(box,'padding-right',half);continue}
     if(!s.display.endsWith('grid'))continue;
     const cols=s.gridTemplateColumns.split(' ').map(parseFloat),last=cols[cols.length-1],wide=Math.max(...cols);
     if(cols.length<2||cols.length>3||!cols.every(n=>n>=0)||last<120||last>450||wide<last*1.5)continue;
     const edge=r.right-right-last;
     const used=[...box.children].some(c=>{const q=c.getBoundingClientRect(),p=getComputedStyle(c).position;return q.width&&q.height&&p!=='absolute'&&p!=='fixed'&&q.right>edge+4});
-    if(!used)set(box,'grid-template-columns',cols.slice(0,-1).map(n=>n===wide?'minmax(0,1fr)':n+'px').join(' '));
+    if(!used){set(box,'grid-template-columns',cols.slice(0,-1).map(n=>n+'px').join(' '));set(box,'justify-content','center')}
   }
 };
-// chess.com sizes its board by the window's height, so the panel beside it takes the spare width.
-const stretch=()=>{
+// chess.com sizes its board by the window's height, so hiding its ad leaves a gap on the right.
+// Center the board and the panel beside it in the window, both at their own size.
+const shift=()=>{
   if(site!=='chess'||window!==top||document.fullscreenElement||innerWidth<900)return;
   const panel=document.querySelector('#board-layout-sidebar,.board-layout-sidebar');
-  if(!panel)return;
-  const r=panel.getBoundingClientRect(),gap=document.documentElement.clientWidth-r.right-16;
-  if(!r.width||gap<60||r.left<innerWidth*.35||r.top>innerHeight/2)return;
-  const w=r.width+gap+'px';
-  for(const p of ['width','min-width','max-width'])set(panel,p,w);
-  const parent=getComputedStyle(panel.parentElement);
-  if(parent.display.endsWith('flex')&&parent.flexDirection.startsWith('row'))set(panel,'flex','0 0 '+w);
+  const board=document.querySelector('wc-chess-board,chess-board')||document.querySelector('#board-layout-chessboard,.board-layout-chessboard');
+  if(!panel||!board)return;
+  const r=panel.getBoundingClientRect(),b=board.getBoundingClientRect(),width=document.documentElement.clientWidth;
+  if(!r.width||r.left<innerWidth*.35||r.top>innerHeight/2)return;
+  let both=panel.parentElement;
+  while(both&&!both.contains(board))both=both.parentElement;
+  if(!both)return;
+  // The space starts after the menu down the left side, if there is one.
+  let start=0;
+  for(const nav of document.querySelectorAll('nav,#sb,.nav-component,.sidebar')){
+    const q=nav.getBoundingClientRect();
+    if(q.left<=1&&q.width<width*.3&&q.height>innerHeight*.6)start=Math.max(start,q.right);
+  }
+  if(!start)start=both.getBoundingClientRect().left+(parseFloat(getComputedStyle(both).paddingLeft)||0);
+  // Half the difference between the two sides, so they end up equal.
+  const move=(width-r.right-(b.left-start))/2;
+  if(move<30)return;
+  // Only the boxes holding the board or the panel. Moving wide ones as well pushed them off the window.
+  for(const box of both.children){
+    if(!box.contains(board)&&!box.contains(panel))continue;
+    const p=getComputedStyle(box).position;
+    if(p!=='static'&&p!=='relative')continue;
+    set(box,'position','relative');set(box,'left',move+'px');
+  }
 };
 
 // Also hide the frames left standing around an ad, so no empty bar remains. Rechecked as the page fills in.
@@ -77,8 +96,11 @@ const sweep=()=>{
     }
   }
   for(const b of document.querySelectorAll('a,button'))if(/^\s*(remove ads|hide ads|go ad[- ]free)\s*$/i.test(b.textContent))b.setAttribute(HIDDEN,'');
+  // Moving things must never add a sideways scroll bar that wasn't there before.
+  const page=document.documentElement,scrolled=page.scrollWidth>page.clientWidth;
   reclaim();
-  stretch();
+  shift();
+  if(!scrolled&&page.scrollWidth>page.clientWidth)set(page,'overflow-x','clip');
 };
 addEventListener('DOMContentLoaded',()=>{
   const sheet=new CSSStyleSheet();

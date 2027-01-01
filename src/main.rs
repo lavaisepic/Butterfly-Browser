@@ -8,6 +8,8 @@ mod drag;
 mod win;
 #[cfg(windows)]
 mod context;
+#[cfg(windows)]
+mod ask;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tao::{
@@ -45,7 +47,7 @@ const THEME: &str = include_str!("theme.css");
 /// The settings tab is our own UI, so it must never load a web page.
 /// Only these exact addresses get the trusted view.
 fn internal(url: &str) -> Option<&'static str> {
-    ["settings", "history", "downloads"].into_iter().find(|p| url.strip_prefix("rusty:") == Some(p))
+    ["settings", "history", "downloads", "welcome"].into_iter().find(|p| url.strip_prefix("rusty:") == Some(p))
 }
 
 /// Painted before our UI loads, so opening it doesn't flash white.
@@ -60,7 +62,7 @@ fn backdrop(window: &Window, cfg: &Value) -> (u8, u8, u8, u8) {
 #[cfg(windows)]
 use wry::{MemoryUsageLevel, WebViewExtWindows};
 /// Shortcuts. Web pages can reach this channel too, so it only ever accepts these few keys.
-const KEYS: &str = "addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(e.isTrusted&&e.ctrlKey&&!e.altKey&&(['t','w','l','tab','h','j','d','f','1','2','3','4','5','6','7','8','9'].includes(k)||(k==='delete'&&e.shiftKey)||((k==='pageup'||k==='pagedown')&&e.shiftKey))){e.preventDefault();window.ipc.postMessage('key:'+(k==='tab'&&e.shiftKey?'prev':k==='t'&&e.shiftKey?'reopen':k))}},true)";
+const KEYS: &str = "addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(e.isTrusted&&e.ctrlKey&&!e.altKey&&!(k==='n'&&(e.shiftKey||e.repeat))&&(['n','t','w','l','tab','h','j','d','f','1','2','3','4','5','6','7','8','9',','].includes(k)||(k==='delete'&&e.shiftKey)||((k==='pageup'||k==='pagedown')&&e.shiftKey))){e.preventDefault();window.ipc.postMessage('key:'+(k==='tab'&&e.shiftKey?'prev':k==='t'&&e.shiftKey?'reopen':k))}},true)";
 /// Engine switches built from the settings. They only change on restart.
 fn engine_args(cfg: &Value) -> String {
     let mut args = vec!["--disable-background-networking"];
@@ -103,7 +105,7 @@ fn engine_args(cfg: &Value) -> String {
     format!("{} {off}", args.join(" "))
 }
 
-/// Every Rusty process shares one engine, so all must start it with the same switches.
+/// Every Butterfly process shares one engine, so all must start it with the same switches.
 /// While one is open, later ones copy what it used.
 fn engine_state(cfg: &Value) -> String {
     let file = session_path().map(|p| p.with_file_name("rusty-engine.txt"));
@@ -129,11 +131,12 @@ struct Tab {
     title: String,
     group: u8, // 0 means none; not saved between runs
     muted: bool, // by the speaker on the tab; not saved between runs
+    at: Option<u32>, // seconds into its YouTube video, if known
 }
 
 impl Tab {
     fn new(id: u32, url: &str) -> Self {
-        Tab { id, url: url.to_string(), title: "New tab".to_string(), group: 0, muted: false }
+        Tab { id, url: url.to_string(), title: "New tab".to_string(), group: 0, muted: false, at: None }
     }
 }
 
@@ -146,12 +149,14 @@ enum Msg {
     /// (what was typed, what the search engine suggests)
     Suggest(String, Vec<String>),
     Url(u32, String),
+    /// From YouTube: the tab, its address, and how many seconds in the video is.
+    Video(u32, String, Option<u32>),
     Title(u32, String),
     /// A page started or stopped playing sound.
     Audio,
     /// The Web Store's install button was pressed in this tab.
     AddStore(u32),
-    /// What the "Add to Rusty?" prompt shows.
+    /// What the "Add to Butterfly?" prompt shows.
     Offer(Value),
     /// A page's Back and Forward list changed.
     History,
@@ -159,6 +164,8 @@ enum Msg {
     Settle,
     /// A right-click menu is waiting to be drawn.
     Context(u32),
+    /// One of Butterfly's own prompts is waiting.
+    Prompt(u32),
     Open(String),
     Key(String),
     /// A finished file: what the Downloads page keeps about it.
@@ -206,7 +213,7 @@ fn encode<'a>(tabs: impl IntoIterator<Item = &'a Tab>, active: usize) -> String 
     let mut out = format!("{active}\n");
     for t in tabs {
         let title = t.title.replace(char::is_control, " ");
-        out.push_str(&format!("{}\t{title}\n", t.url));
+        out.push_str(&format!("{}\t{title}\n", resume_url(&t.url, t.at)));
     }
     out
 }
@@ -217,7 +224,7 @@ fn decode(text: &str) -> (Vec<Tab>, usize) {
     let mut tabs: Vec<Tab> = lines
         .filter_map(|l| l.split_once('\t'))
         .enumerate()
-        .map(|(i, (url, title))| Tab { id: i as u32, url: url.into(), title: title.into(), group: 0, muted: false })
+        .map(|(i, (url, title))| Tab { id: i as u32, url: url.into(), title: title.into(), group: 0, muted: false, at: None })
         .collect();
     if tabs.is_empty() {
         tabs.push(Tab::new(0, ""));
@@ -237,6 +244,35 @@ fn save<'a>(tabs: impl IntoIterator<Item = &'a Tab>, active: usize) {
             eprintln!("could not save session: {e}");
         }
     }
+}
+
+fn is_youtube(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next());
+    host.is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com"))
+}
+
+/// The id of the video a YouTube watch address is for.
+fn video_id(url: &str) -> Option<&str> {
+    if !is_youtube(url) {
+        return None;
+    }
+    let query = url.split_once("/watch?")?.1.split('#').next()?;
+    query.split('&').find_map(|p| p.strip_prefix("v=")).filter(|v| !v.is_empty())
+}
+
+/// The address that starts a video `at` seconds in; 0 just removes any start time.
+/// Anything that isn't a YouTube video comes back unchanged.
+fn resume_url(url: &str, at: Option<u32>) -> String {
+    let (Some(at), Some(_), Some((page, query))) = (at, video_id(url), url.split_once('?')) else {
+        return url.to_string();
+    };
+    let query = query.split('#').next().unwrap_or(query);
+    let time = format!("t={at}s");
+    let mut parts: Vec<&str> = query.split('&').filter(|p| !p.starts_with("t=") && !p.starts_with("start=")).collect();
+    if at > 0 {
+        parts.push(&time);
+    }
+    format!("{page}?{}", parts.join("&"))
 }
 
 /// Turn whatever was typed into the address bar into a URL.
@@ -330,6 +366,13 @@ fn open_window(flag: &str, url: &str) -> std::io::Result<()> {
         command.arg(url);
     }
     command.spawn().map(drop)
+}
+
+/// Hands the keyboard to the front window, so the next shortcut reaches it.
+fn focus_front(wins: &[drag::Win]) {
+    if let Some(w) = wins.iter().min_by_key(|w| drag::depth(&w.window)) {
+        w.window.set_focus();
+    }
 }
 
 /// The toolbar, made taller while suggestions hang below it.
@@ -552,9 +595,38 @@ const ADS: &str = include_str!("adblock.js");
 /// Ad and tracker servers, one domain per line.
 const AD_HOSTS: &str = include_str!("adhosts.txt");
 
-/// Takes over the Web Store's install button, so Rusty's prompt shows instead of the engine's.
+/// Takes over the Web Store's install button, so Butterfly's prompt shows instead of the engine's.
 const STORE: &str = r#"if(top===self&&location.host==='chromewebstore.google.com')addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button');
 if(e.isTrusted&&b&&location.pathname.includes('/detail/')&&/add to (chrome|edge|desktop)|^\s*get\s*$/i.test(b.textContent)){e.preventDefault();e.stopImmediatePropagation();window.ipc.postMessage('addstore')}},true);"#;
+
+/// Tells Butterfly how far into a YouTube video you are, so a tab that was unloaded can carry on from there.
+/// Nothing is reported during adverts or live streams.
+const RESUME: &str = r#"if(top===self&&location.protocol==='https:'&&/(^|\.)youtube\.com$/.test(location.hostname)){let started,last;
+const tell=at=>{last=at;window.ipc.postMessage('yt:'+JSON.stringify([location.href,at]))};
+const look=e=>{const v=e.target,p=document.getElementById('movie_player');
+if(!p||!p.getVideoData||!p.contains(v)||p.classList.contains('ad-showing'))return;
+const id=new URLSearchParams(location.search).get('v'),data=p.getVideoData();
+if(location.pathname!=='/watch'||!id||data.video_id!==id||data.isLive)return;
+if(e.type==='playing')started=id;
+if(started!==id)return;
+const at=e.type==='ended'||v.duration-v.currentTime<5?0:Math.floor(v.currentTime);
+if(e.type!=='timeupdate'||last==null||Math.abs(at-last)>=2)tell(at)};
+for(const type of['playing','timeupdate','pause','seeked','ended'])document.addEventListener(type,look,true);
+document.addEventListener('emptied',()=>{started=last=undefined},true);
+document.addEventListener('yt-navigate-finish',()=>tell(null))}"#;
+
+/// True at most once a second, across all pages.
+fn may_open_window() -> bool {
+    use std::time::Instant;
+    thread_local!(static LAST: std::cell::Cell<Option<Instant>> = Default::default());
+    LAST.with(|last| {
+        let ok = last.get().map_or(true, |t| t.elapsed().as_secs() >= 1);
+        if ok {
+            last.set(Some(Instant::now()));
+        }
+        ok
+    })
+}
 
 /// Load a tab into a new page view. Web content gets no access to Rust.
 fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result<WebView> {
@@ -579,7 +651,7 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
             .replace("</style>", &format!(":root{{{accent}!important;color-scheme:{}!important}}</style>", text(cfg, "theme", "light dark")));
         builder.with_html(page)
     } else {
-        builder.with_url(tab.url.as_str())
+        builder.with_url(resume_url(&tab.url, tab.at))
     };
     let mut setup = String::new();
     if !private() && text(cfg, "savepw", "on") == "on" {
@@ -609,9 +681,21 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
         .with_initialization_script(KEYS)
         .with_initialization_script(AWAY)
         .with_initialization_script(STORE)
+        .with_initialization_script(RESUME)
         .with_ipc_handler(move |req| {
             if let Some(k) = req.body().strip_prefix("key:") {
-                let _ = keys.send_event(Msg::Key(k.to_string()));
+                // A page can forge this, so it can't open windows faster than one a second.
+                if k != "n" || may_open_window() {
+                    let _ = keys.send_event(Msg::Key(k.to_string()));
+                }
+            } else if let Some(data) = req.body().strip_prefix("yt:").filter(|d| d.len() < 4000) {
+                // Only counts when YouTube sends it, about its own address.
+                let from = passwords::origin(&req.uri().to_string());
+                if let Ok((url, at)) = serde_json::from_str::<(String, Option<u32>)>(data) {
+                    if from.as_deref().is_some_and(is_youtube) && passwords::origin(&url) == from {
+                        let _ = keys.send_event(Msg::Video(id, url, at));
+                    }
+                }
             } else if req.body() == "addstore" {
                 if req.uri().to_string().starts_with("https://chromewebstore.google.com/") {
                     let _ = keys.send_event(Msg::AddStore(id));
@@ -789,7 +873,11 @@ fn open_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result
     // What this page says follows the tab, whichever window it is in.
     let proxy = &Tx { proxy: proxy.proxy.clone(), from: tab.id };
     if let Some(name) = internal(&tab.url) {
-        let html = if name == "settings" { include_str!("settings.html") } else { include_str!("toolbar.html") };
+        let html = match name {
+            "settings" => include_str!("settings.html"),
+            "welcome" => include_str!("welcome.html"),
+            _ => include_str!("toolbar.html"),
+        };
         let view = ui(proxy, &format!("window.PAGE='{name}'"), html)
             .with_background_color(backdrop(window, cfg))
             .with_bounds(layout(window).1)
@@ -805,6 +893,11 @@ fn open_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result
         return Ok(view);
     }
     let view = build_page(window, proxy, tab, cfg)?;
+    // On its own, so another feature failing can't bring back the engine's prompts.
+    #[cfg(windows)]
+    if let Err(e) = ask::attach(&view, proxy, cfg) {
+        eprintln!("Butterfly's prompts are unavailable: {e}");
+    }
     #[cfg(windows)]
     if let Err(e) = native(&view, proxy, cfg).and_then(|_| follow_address(&view, proxy, tab.id)).and_then(|_| follow_history(&view, proxy)).and_then(|_| context::attach(&view, proxy)) {
         eprintln!("some browser features are unavailable: {e}");
@@ -838,7 +931,7 @@ fn native(view: &WebView, proxy: &Tx, cfg: &Value) -> windows_core::Result<()> {
             Ok(())
         }));
         core.cast::<ICoreWebView2_8>()?.add_IsDocumentPlayingAudioChanged(&sound, &mut Default::default())?;
-        // JavaScript off applies to websites only; Rusty's own pages need it.
+        // JavaScript off applies to websites only; Butterfly's own pages need it.
         let starting = webview2_com::NavigationStartingEventHandler::create(Box::new(|core, args| {
             if let (Some(core), Some(args)) = (core, args) {
                 let mut uri = windows_core::PWSTR::null();
@@ -889,16 +982,35 @@ fn native(view: &WebView, proxy: &Tx, cfg: &Value) -> windows_core::Result<()> {
         }));
         core.add_PermissionRequested(&permission, &mut Default::default())?;
         let keys = webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
             if let Some(args) = args {
                 let (mut kind, mut key) = (Default::default(), 0u32);
                 args.KeyEventKind(&mut kind)?;
                 args.VirtualKey(&mut key)?;
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                // 0x46 is F, 0x47 is G, 0x72 is F3.
-                if kind == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && ((ctrl && (key == 0x46 || key == 0x47)) || key == 0x72) {
-                    args.SetHandled(true)?;
-                    let _ = finder.send_event(Msg::Key("f".into()));
+                if kind == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    // AltGr also reports Ctrl, so Alt has to be up.
+                    let plain = ctrl && GetKeyState(VK_MENU.0 as i32) >= 0;
+                    // Caught here, before the page, so they also work inside embedded frames and on error pages.
+                    // 0x46 is F, 0x47 is G, 0x72 is F3, 0x54 is T, 0x57 is W, 0x4E is N.
+                    let shortcut = match key {
+                        0x46 | 0x47 if ctrl => Some("f"),
+                        0x72 => Some("f"),
+                        0x54 if plain => Some(if shift { "reopen" } else { "t" }),
+                        0x57 if plain && !shift => Some("w"),
+                        0x4E if plain && !shift => Some("n"),
+                        _ => None,
+                    };
+                    if let Some(name) = shortcut {
+                        args.SetHandled(true)?;
+                        let mut status = Default::default();
+                        args.PhysicalKeyStatus(&mut status)?;
+                        // Holding Ctrl+N would otherwise open window after window.
+                        if name != "n" || !status.WasKeyDown.as_bool() {
+                            let _ = finder.send_event(Msg::Key(name.into()));
+                        }
+                    }
                 }
             }
             Ok(())
@@ -1110,7 +1222,7 @@ fn apply(view: &WebView, cfg: &Value) -> windows_core::Result<()> {
         let core = view.controller().CoreWebView2()?;
         let settings = core.Settings()?;
         let forms: ICoreWebView2Settings4 = settings.cast()?;
-        // Rusty has its own password manager, so the engine's stays off.
+        // Butterfly has its own password manager, so the engine's stays off.
         forms.SetIsPasswordAutosaveEnabled(false)?;
         forms.SetIsGeneralAutofillEnabled(on("fill", "on") && !private())?;
         settings.cast::<ICoreWebView2Settings5>()?.SetIsPinchZoomEnabled(on("pinch", "on"))?;
@@ -1428,18 +1540,18 @@ fn install_app(url: &str, title: &str, icons: &str) -> Result<(), Box<dyn std::e
     let reinstall = record.exists();
     let exe = std::env::current_exe()?;
     let args = format!("--app={url}");
-    win::shortcuts(&name, reinstall, &exe, &args, ico.is_file().then_some(ico.as_path()), &format!("Rusty.App.{id}"))?;
+    win::shortcuts(&name, reinstall, &exe, &args, ico.is_file().then_some(ico.as_path()), &format!("Butterfly.App.{id}"))?;
     std::fs::write(record, &name)?;
     std::process::Command::new(exe).arg(args).spawn()?;
     Ok(())
 }
 
-/// Lists Rusty in Windows' default apps. Windows only lets the user pick the default.
+/// Lists Butterfly in Windows' default apps. Windows only lets the user pick the default.
 #[cfg(windows)]
 fn make_default() -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
-    const APP: &str = r"HKCU\Software\Clients\StartMenuInternet\Rusty";
-    const CLASS: &str = r"HKCU\Software\Classes\RustyHTML";
+    const APP: &str = r"HKCU\Software\Clients\StartMenuInternet\Butterfly";
+    const CLASS: &str = r"HKCU\Software\Classes\ButterflyHTML";
     let exe = std::env::current_exe()?.display().to_string();
     let add = |key: &str, name: Option<&str>, value: &str| -> std::io::Result<()> {
         let mut reg = std::process::Command::new("reg");
@@ -1450,16 +1562,16 @@ fn make_default() -> std::io::Result<()> {
         };
         reg.args(["/d", value, "/f"]).creation_flags(NO_WINDOW).status().map(|_| ())
     };
-    add(CLASS, None, "Rusty HTML Document")?;
+    add(CLASS, None, "Butterfly HTML Document")?;
     add(&format!(r"{CLASS}\shell\open\command"), None, &format!("\"{exe}\" \"%1\""))?;
-    add(APP, None, "Rusty Browser")?;
+    add(APP, None, "Butterfly")?;
     add(&format!(r"{APP}\shell\open\command"), None, &format!("\"{exe}\""))?;
-    add(&format!(r"{APP}\Capabilities"), Some("ApplicationName"), "Rusty Browser")?;
+    add(&format!(r"{APP}\Capabilities"), Some("ApplicationName"), "Butterfly")?;
     add(&format!(r"{APP}\Capabilities"), Some("ApplicationDescription"), "A small web browser")?;
     for scheme in ["http", "https"] {
-        add(&format!(r"{APP}\Capabilities\URLAssociations"), Some(scheme), "RustyHTML")?;
+        add(&format!(r"{APP}\Capabilities\URLAssociations"), Some(scheme), "ButterflyHTML")?;
     }
-    add(r"HKCU\Software\RegisteredApplications", Some("Rusty"), r"Software\Clients\StartMenuInternet\Rusty\Capabilities")?;
+    add(r"HKCU\Software\RegisteredApplications", Some("Butterfly"), r"Software\Clients\StartMenuInternet\Butterfly\Capabilities")?;
     std::process::Command::new("explorer").arg("ms-settings:defaultapps").spawn().map(|_| ())
 }
 
@@ -1467,10 +1579,10 @@ fn make_default() -> std::io::Result<()> {
 fn run_app(url: String) -> Result<(), Box<dyn std::error::Error>> {
     let id = app_id(&url);
     #[cfg(windows)]
-    win::set_app_id(&format!("Rusty.App.{id}"));
+    win::set_app_id(&format!("Butterfly.App.{id}"));
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("Rusty app")
+        .with_title("Butterfly app")
         .with_inner_size(LogicalSize::new(1100.0, 750.0))
         .build(&event_loop)?;
     #[cfg(windows)]
@@ -1525,9 +1637,9 @@ fn autostart(on: bool) -> std::io::Result<()> {
     let mut reg = std::process::Command::new("reg");
     if on {
         let exe = format!("\"{}\"", std::env::current_exe()?.display());
-        reg.args(["add", RUN, "/v", "Rusty Browser", "/d", &exe, "/f"]);
+        reg.args(["add", RUN, "/v", "Butterfly", "/d", &exe, "/f"]);
     } else {
-        reg.args(["delete", RUN, "/v", "Rusty Browser", "/f"]);
+        reg.args(["delete", RUN, "/v", "Butterfly", "/f"]);
     }
     reg.creation_flags(NO_WINDOW).status().map(|_| ())
 }
@@ -1569,9 +1681,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (tabs, active) = (pages, 0);
         }
     }
-    // A link clicked elsewhere (when Rusty is the default browser).
+    // A link clicked elsewhere (when Butterfly is the default browser).
     if let Some(url) = std::env::args().skip(1).find(|a| is_web(a)) {
         tabs[active].url = url;
+    }
+    // A one-time welcome screen. It is marked as seen at once, so it never nags.
+    if !extra() && !private() && cfg["welcomed"].is_null() {
+        if tabs.len() == 1 && tabs[0].url.is_empty() {
+            tabs.clear();
+        }
+        let mut welcome = Tab::new(tabs.len() as u32, "rusty:welcome");
+        welcome.title = "Welcome".to_string();
+        tabs.push(welcome);
+        active = tabs.len() - 1;
+        cfg["welcomed"] = "yes".into();
+        store(&cfg);
     }
     let mut next_id = tabs.len() as u32;
     let mut first = drag::Win::new(&event_loop, &proxy, next_id, &cfg)?;
@@ -1584,7 +1708,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let news = Tx { proxy: proxy.clone(), from: first.key };
         std::thread::spawn(move || {
             let mut curl = std::process::Command::new("curl.exe");
-            curl.args(["-sf", "--max-time", "5", "-A", "Rusty", "https://api.github.com/repos/lavaisepic/Rusty-Browser/releases/latest"]);
+            curl.args(["-sf", "--max-time", "5", "-A", "Butterfly", "https://api.github.com/repos/lavaisepic/Rusty-Browser/releases/latest"]);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -1595,7 +1719,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let number = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>();
             let tag = release["tag_name"].as_str().unwrap_or("");
             if number(tag) > number(env!("CARGO_PKG_VERSION")) {
-                let _ = news.send_event(Msg::Notice(format!("Rusty {tag} is out: github.com/lavaisepic/Rusty-Browser/releases")));
+                let _ = news.send_event(Msg::Notice(format!("Butterfly {tag} is out: github.com/lavaisepic/Rusty-Browser/releases")));
             }
         });
     }
@@ -1638,6 +1762,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
+        // Ctrl+N or Cmd+N is the menu's "New window", which is handled with the other window commands.
+        let event = match event {
+            Event::UserEvent(Msg::Key(ref k)) if k == "n" => Event::UserEvent(Msg::Command("newwin".into())),
+            other => other,
+        };
+
         // Things that involve more than one window.
         let command = match &event {
             Event::UserEvent(Msg::Command(c)) => c.as_str(),
@@ -1652,6 +1782,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if command == "closewin" {
             wins.remove(at);
             save(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
+            focus_front(&wins);
             return;
         }
         if command == "newwin" && !private() {
@@ -1680,6 +1811,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let drag::Win { key, window, toolbar, mut popup, mut views, mut tabs, mut active, mut menu, mut section, mut full, mut dropped, mut pending, mut next_fill, mut asked, mut held } = wins.remove(at);
         let proxy = Tx { proxy: proxy.clone(), from: src };
         let (mut switch, mut redraw, mut arrange) = (false, false, false);
+        let mut resave = false;
         let mut result = Ok(());
 
         // Shortcuts become the same commands the toolbar sends.
@@ -1706,13 +1838,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     "away" => "closemenu".to_string(),
                     "h" => "show:history".to_string(),
+                    "," => "show:settings".to_string(),
                     "j" => "show:downloads".to_string(),
                     "delete" => "show:clear".to_string(),
                     "d" => "mark".to_string(),
                     "full" => "full".to_string(),
                     "pageup" => format!("move:{active},{}", active.saturating_sub(1)),
                     "pagedown" => format!("move:{active},{}", active + 1),
-                    "w" if n > 1 => format!("close:{active}"),
+                    "w" => format!("close:{active}"),
                     "tab" => format!("sel:{}", (active + 1) % n),
                     "prev" => format!("sel:{}", (active + n - 1) % n),
                     "l" => {
@@ -1792,6 +1925,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     *control_flow = ControlFlow::Exit;
                                 } else {
                                     save(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
+                                    focus_front(&wins);
                                 }
                                 return;
                             }
@@ -1803,6 +1937,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     "home" => {
                         tabs[active].url.clear();
+                        tabs[active].at = None;
                         tabs[active].title = "New tab".to_string();
                         views.retain(|v| v.0 != id);
                         switch = true;
@@ -1951,7 +2086,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         if let Some(problem) = problem {
                             std::thread::spawn(move || {
-                                rfd::MessageDialog::new().set_title("Rusty").set_description(problem).show();
+                                rfd::MessageDialog::new().set_title("Butterfly").set_description(problem).show();
                             });
                         }
                     }
@@ -2095,7 +2230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     #[cfg(windows)]
                     "default" => {
                         if let Err(e) = make_default() {
-                            eprintln!("could not register Rusty: {e}");
+                            eprintln!("could not register Butterfly: {e}");
                         }
                     }
                     #[cfg(windows)]
@@ -2289,6 +2424,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             (menu, arrange, redraw) = (false, true, true);
                         }
                     }
+                    #[cfg(windows)]
+                    "answer" => {
+                        if let Some((seq, json)) = arg.split_once(':') {
+                            // "null" means no.
+                            ask::answer(seq.parse().unwrap_or(0), serde_json::from_str(json).ok());
+                            (menu, arrange, redraw) = (false, true, true);
+                        }
+                    }
                     "panel" => {
                         menu = !(menu && section == arg);
                         section = arg.to_string();
@@ -2355,7 +2498,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let url = if url.starts_with("data:") || url.starts_with("about:") { String::new() } else { url };
                 if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
                     redraw = tab.url != url;
+                    if video_id(&tab.url) != video_id(&url) {
+                        tab.at = None;
+                    }
                     tab.url = url;
+                }
+            }
+            Event::UserEvent(Msg::Video(id, url, secs)) => {
+                if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
+                    let same = video_id(&tab.url) == video_id(&url);
+                    // "Arrived" with nothing new must not strip a start time the link came with.
+                    if secs.is_some() || !same || video_id(&url).is_none() {
+                        if !same {
+                            tab.at = None;
+                        }
+                        let url = resume_url(&url, secs.map(|_| 0));
+                        redraw = tab.url != url;
+                        tab.url = url;
+                        if let Some(s) = secs {
+                            // Save every few seconds of video, in case the app is quit or crashes.
+                            resave = tab.at.map(|old| old / 5) != Some(s / 5);
+                            tab.at = secs;
+                        }
+                    }
                 }
             }
             Event::UserEvent(Msg::Title(id, title)) => {
@@ -2365,8 +2530,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if !private() && tab.url.starts_with("http") && text(&load_cfg(), "remember", "on") == "on" {
                         cfg = load_cfg();
                         let mut seen = cfg["history"].as_array().cloned().unwrap_or_default();
-                        seen.retain(|h| h[1] != tab.url.as_str());
-                        seen.insert(0, serde_json::json!([tab.title, tab.url, now_secs()]));
+                        let page = resume_url(&tab.url, tab.at.map(|_| 0));
+                        seen.retain(|h| h[1] != page.as_str());
+                        seen.insert(0, serde_json::json!([tab.title, page, now_secs()]));
                         seen.truncate(500);
                         cfg["history"] = seen.into();
                         store(&cfg);
@@ -2384,6 +2550,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(Msg::Context(seq)) => {
                 if context::claim(seq, key, src == key) {
                     (menu, section) = (true, "ctx".to_string());
+                    (arrange, redraw) = (true, true);
+                }
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Msg::Prompt(seq)) => {
+                if ask::claim(seq, key) {
+                    (menu, section) = (true, "ask".to_string());
                     (arrange, redraw) = (true, true);
                 }
             }
@@ -2480,7 +2653,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Downloading the icon takes a moment, so it gets its own thread.
                 std::thread::spawn(move || {
                     if let Err(e) = install_app(&url, &title, &icons) {
-                        rfd::MessageDialog::new().set_title("Rusty").set_description(format!("Could not install the app: {e}")).show();
+                        rfd::MessageDialog::new().set_title("Butterfly").set_description(format!("Could not install the app: {e}")).show();
                     }
                 });
             }
@@ -2557,7 +2730,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::UserEvent(Msg::Notice(message)) => {
                 std::thread::spawn(move || {
-                    rfd::MessageDialog::new().set_title("Rusty").set_description(message).show();
+                    rfd::MessageDialog::new().set_title("Butterfly").set_description(message).show();
                 });
             }
             Event::UserEvent(Msg::Open(url)) => {
@@ -2566,12 +2739,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 active = tabs.len() - 1;
                 switch = true;
             }
+            // Windows gives the keyboard to the window itself, where no shortcut or typing is heard.
+            #[cfg(windows)]
+            Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } if window_id == window.id() => {
+                use tao::platform::windows::WindowExtWindows;
+                let here = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+                if let Some((_, page)) = views.last().filter(|_| here.0 as isize == window.hwnd() as isize) {
+                    result = page.focus();
+                }
+            }
             Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } if window_id == window.id() => arrange = true,
             Event::WindowEvent { window_id, event: WindowEvent::Moved(_), .. } if window_id == window.id() && menu => (menu, arrange) = (false, true),
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => (menu, arrange) = (false, true),
             _ => {}
         }
 
+        let from_menu = menu;
         if switch {
             menu = false;
             dropped = 0.0;
@@ -2696,6 +2879,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !(menu && section == "ctx") {
                     context::cancel(key);
                 }
+                if section == "ask" {
+                    menu &= ask::is_open(key);
+                }
+                if !(menu && section == "ask") {
+                    ask::cancel(key);
+                }
             }
             if let Some((view, pop)) = &popup {
                 if menu {
@@ -2706,7 +2895,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     } else {
                         let left = if text(&cfg, "homebtn", "on") == "off" { 106.0 } else { 142.0 };
-                        place(&window, pop, matches!(section.as_str(), "site" | "add").then_some(left));
+                        place(&window, pop, matches!(section.as_str(), "site" | "add" | "ask").then_some(left));
                     }
                     pop.set_visible(true);
                     if section != "pw" {
@@ -2721,6 +2910,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        // The keyboard follows the tab on screen. Without this the old, hidden page keeps losing it and
+        // nothing hears the next Ctrl+T or Ctrl+W. A tab being dragged is left alone.
+        if switch && dragging.is_none() {
+            if let Some((_, page)) = views.last() {
+                if from_menu {
+                    window.set_focus();
+                }
+                result = result.and(page.focus());
+            }
+        }
         #[cfg(windows)]
         if redraw || arrange {
             for (id, view) in &views {
@@ -2732,6 +2931,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if redraw {
+            #[cfg(windows)]
+            let key_of_window = key;
             // Any bare patch of window is then the theme's colour, not white.
             window.set_background_color(Some(backdrop(&window, &cfg)));
             // The last number is the speaker on the tab: 0 none, 1 playing, 2 muted.
@@ -2765,8 +2966,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some((p, _)) = &popup {
                 result = result.and(p.evaluate_script(&format!("{script}{key}")));
+                #[cfg(windows)]
+                {
+                    result = result.and(p.evaluate_script(&format!("setAsk({})", ask::view(key_of_window))));
+                }
             }
-            window.set_title(&format!("{} - Rusty Browser", tabs[active].title));
+            window.set_title(&format!("{} - Butterfly", tabs[active].title));
         }
         if let Err(e) = result {
             eprintln!("webview error: {e}");
@@ -2776,6 +2981,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for other in wins.iter().filter(|w| w.key != key) {
                 let _ = proxy.proxy.send_event(Msg::From(other.key, Box::new(Msg::Refresh(layout_too))));
             }
+        }
+        if resave {
+            save(wins.iter().flat_map(|w| &w.tabs), wins[0].active);
         }
         if redraw {
             let urls: Vec<&str> = wins.iter().flat_map(|w| &w.tabs).map(|t| t.url.as_str()).collect();
@@ -2834,6 +3042,16 @@ mod tests {
         assert_eq!(drag::slot(-50.0, 1100.0, 3), 0);
         assert_eq!(drag::slot(300.0, 1100.0, 3), 1);
         assert_eq!(drag::slot(5000.0, 1100.0, 3), 2);
+    }
+
+    #[test]
+    fn video_positions() {
+        let url = "https://www.youtube.com/watch?v=abc&t=5s&list=x";
+        assert_eq!(resume_url(url, Some(90)), "https://www.youtube.com/watch?v=abc&list=x&t=90s");
+        assert_eq!(resume_url(url, Some(0)), "https://www.youtube.com/watch?v=abc&list=x");
+        assert_eq!(resume_url(url, None), url);
+        assert_eq!(video_id("https://youtube.com.evil.com/watch?v=abc"), None);
+        assert_eq!(resume_url("https://example.com/watch?v=abc", Some(9)), "https://example.com/watch?v=abc");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The right-click menu. The engine says what is in it and carries out the pick; Rusty only draws it.
+//! The right-click menu. The engine says what is in it and carries out the pick; Butterfly only draws it.
 use super::*;
 use std::cell::RefCell;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;

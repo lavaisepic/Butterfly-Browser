@@ -1,14 +1,16 @@
 ; Build with build.bat first, then open this file in Inno Setup and press Compile.
 [Setup]
-AppName=Rusty Browser
+AppName=Butterfly Browser
 AppVersion=1.0.0
-DefaultDirName={autopf}\Rusty Browser
-DefaultGroupName=Rusty Browser
+DefaultDirName={autopf}\Butterfly Browser
+DefaultGroupName=Butterfly
 PrivilegesRequired=lowest
+SetupIconFile=assets\butterfly.ico
+UninstallDisplayIcon={app}\butterfly.exe
 OutputDir=dist
-OutputBaseFilename=RustySetup
+OutputBaseFilename=ButterflySetup
 [Files]
-Source: "target\release\rusty-browser.exe"; DestDir: "{app}"
+Source: "target\release\butterfly.exe"; DestDir: "{app}"
 Source: "target\release\WebView2Loader.dll"; DestDir: "{app}"; Flags: skipifsourcedoesntexist
 [Icons]
-Name: "{group}\Rusty Browser"; Filename: "{app}\rusty-browser.exe"
+Name: "{group}\Butterfly"; Filename: "{app}\butterfly.exe"

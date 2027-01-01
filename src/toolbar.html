@@ -89,6 +89,14 @@
   .site > div { flex:1; min-width:0; }
   .site b, .site small { display:block; }
 
+  /* Prompts */
+  #askbox { padding:8px 10px; overflow-wrap:anywhere; }
+  #askbox h2 { margin:0 0 6px; }
+  #askbox p { max-height:200px; margin:0 0 12px; overflow:auto; white-space:pre-wrap; color:var(--muted); }
+  #askbox input { width:100%; margin-bottom:8px; }
+  #askbox .btns { justify-content:flex-end; margin:6px 0 0; }
+  #askbox .btns button:first-child { margin:0; }
+
   /* Right-click menu */
   .cm { position:fixed; width:260px; max-height:calc(100vh - 28px); overflow:auto; padding:4px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); box-shadow:var(--shadow); animation:pop .14s cubic-bezier(.16,1,.3,1) both; }
   .cm.child { width:240px; }
@@ -131,7 +139,7 @@
   .acts { display:flex; gap:8px; padding:4px 8px 6px 36px; }
   #extbox .manage { justify-content:flex-start; gap:10px; }
 
-  /* "Add to Rusty?" */
+  /* "Add to Butterfly?" */
   #menu #addbox { padding:8px 10px 2px; }
   #addbox .head { align-items:flex-start; }
   #addbox .head .xi, #addbox .head > span svg { width:32px; height:32px; }
@@ -159,7 +167,9 @@
   #running:not(:empty) + #files > small:only-child { display:none; }
   .vtabs body, .vtabs nav, .vtabs #bar { background:var(--frame); }
   .vtabs #tabs { position:fixed; inset:0 auto 0 0; width:220px; height:auto; box-sizing:border-box; flex-direction:column; align-items:stretch; gap:4px; padding:12px 10px; overflow-y:auto; }
-  .vtabs .tab { flex:0 0 36px; height:36px; max-width:none; border-radius:10px; box-shadow:inset 3px 0 0 var(--g,transparent); }
+  .vtabs .tab { flex:0 0 36px; height:36px; max-width:none; border-radius:10px; box-shadow:inset 3px 0 0 var(--g,transparent); animation-name:open-side; }
+  /* Side tabs are stacked, so they open by height, the reverse of how they close. */
+  @keyframes open-side { from { flex-basis:0; height:0; margin-bottom:-4px; opacity:0; } }
   .vtabs .tab.on { box-shadow:var(--shadow), inset 3px 0 0 var(--g,transparent); font-weight:500; }
   .vtabs .tab:not(.on):not(:hover) .x { visibility:hidden; }
   .vtabs #tabs .add { display:flex; flex:0 0 36px; align-items:center; gap:8px; width:100%; height:36px; padding:0 10px; border-radius:10px; opacity:.75; }
@@ -185,7 +195,7 @@
 </nav>
 <div id="bar" hidden></div>
 <div id="suggest" hidden></div>
-<div id="menu" hidden><section id="dlbox" hidden></section><section id="pwbox" hidden></section><section id="sitebox" hidden></section><div id="extbox" hidden></div><div id="addbox" hidden></div><div id="main"><div class="tiles"><button data-c="new"><b data-i="plus"></b>New tab</button><button data-c="newwin"><b data-i="window"></b>New window</button><button data-c="private"><b data-i="private"></b>Private</button></div><section>
+<div id="menu" hidden><section id="dlbox" hidden></section><section id="pwbox" hidden></section><section id="sitebox" hidden></section><div id="extbox" hidden></div><div id="addbox" hidden></div><div id="askbox" role="dialog" hidden></div><div id="main"><div class="tiles"><button data-c="new"><b data-i="plus"></b>New tab</button><button data-c="newwin"><b data-i="window"></b>New window</button><button data-c="private"><b data-i="private"></b>Private</button></div><section>
 <button class="row" data-sub="pass"><b data-i="key">Passwords and autofill</b><small>›</small></button><button class="row" data-sub="hist"><b data-i="history">History</b><small>›</small></button><button class="row" data-c="show:downloads"><b data-i="download">Downloads</b><small>Ctrl+J</small></button><button class="row" data-sub="marks"><b data-i="star">Bookmarks</b><small>›</small></button><button class="row" data-sub="groups"><b data-i="grid">Tab groups</b><small>›</small></button><button class="row" data-sub="ext"><b data-i="puzzle">Extensions</b><small>›</small></button><button class="row" data-c="show:clear"><b data-i="trash">Delete browsing data</b><small>Ctrl+Shift+Del</small></button>
 </section><section class="zoom"><b data-i="search">Zoom</b><button id="out">−</button><span id="level"></span><button id="in">+</button><i></i><button title="Full screen" data-c="full" data-i="full"></button></section><section>
 <button class="row" data-c="print"><b data-i="print">Print</b><small>Ctrl+P</small></button><button class="row" id="translate"><b data-i="globe">Translate</b></button><button class="row" data-sub="find"><b data-i="search">Find and edit</b><small>›</small></button><button class="row" data-sub="share"><b data-i="copy">Save and share</b><small>›</small></button><button class="row" data-sub="tools"><b data-i="code">More tools</b><small>›</small></button>
@@ -198,7 +208,7 @@
 <div class="sub" id="s-find" hidden><section><input id="find" placeholder="Find on page, then press Enter"></section></div>
 <div class="sub" id="s-share" hidden><section><button class="row" id="install" data-c="install"><b data-i="download">Install page as app</b></button><button class="row" id="copy"><b data-i="copy">Copy link</b></button><button class="row" data-c="print"><b data-i="print">Save page as PDF</b></button><p>In the print window, choose Save as PDF.</p></section></div>
 <div class="sub" id="s-tools" hidden><section><button class="row" data-c="devtools"><b data-i="code">Developer tools</b></button><button class="row" data-c="downloads"><b data-i="download">Open Downloads folder</b></button></section></div>
-<div class="sub" id="s-help" hidden><section><button class="row" data-c="show:about"><b data-i="key">Keyboard shortcuts</b></button><p>Rusty Browser 1.7</p></section></div>
+<div class="sub" id="s-help" hidden><section><button class="row" data-c="show:about"><b data-i="key">Keyboard shortcuts</b></button><p>Butterfly 1.0</p></section></div>
 <div id="page" hidden>
 <div id="p-history" hidden><h1>History</h1><input id="q" placeholder="Search history"><section class="card" id="history"></section></div>
 <div id="p-downloads" hidden><h1>Downloads</h1><div id="running"></div><div id="files"></div><button class="btn" data-c="downloads">Open Downloads folder</button></div>
@@ -311,8 +321,9 @@
     root.setProperty('--accent', cfg.accent || '#3a76e0');
     $('menu').hidden = !(open && window.POPUP) || section === 'ctx';
     if (!open || section !== 'ctx') closeContext();
-    const panel = section === 'dl' || section === 'pw' || section === 'site' || section === 'ext' || section === 'add';
+    const panel = section === 'dl' || section === 'pw' || section === 'site' || section === 'ext' || section === 'add' || section === 'ask';
     $('addbox').hidden = section !== 'add';
+    $('askbox').hidden = section !== 'ask';
     $('extbox').hidden = section !== 'ext';
     if (!open || section !== 'ext') extOpen = '';
     pins = cfg.extpins || [];
@@ -320,7 +331,7 @@
     $('dlbox').hidden = section !== 'dl';
     $('pwbox').hidden = section !== 'pw';
     $('sitebox').hidden = section !== 'site';
-    $('menu').classList.toggle('left', section === 'site' || section === 'add');
+    $('menu').classList.toggle('left', section === 'site' || section === 'add' || section === 'ask');
     $('info').hidden = !/^https?:/.test(url);
     drawSite(url, cfg, open && window.POPUP && section === 'site');
     if (!open || panel) fly(null);
@@ -413,7 +424,23 @@
     // Tabs that changed places slide there.
     for (const [el, was] of before) if (el.isConnected && !el.classList.contains('drag') && el.offsetLeft !== was) slide(el, was - el.offsetLeft);
     if (document.activeElement !== input) input.value = url.startsWith('rusty:') ? '' : url;
+    if (!window.POPUP && !window.PAGE) {
+      if (wasSide !== undefined && wasSide !== window.V) swoop(window.V);
+      wasSide = window.V;
+    }
   };
+  // Switching between top and side tabs: everything flies into its new place, one after another.
+  let wasSide;
+  function swoop(side) {
+    if (document.documentElement.classList.contains('calm') || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+    const from = side ? 'translateX(-220px) scale(.96)' : 'translateY(-36px) scale(.96)';
+    [...strip.querySelectorAll('.tab:not(.gone), .add')].forEach((el, i) => el.animate(
+      [{ transform: from, opacity: 0 }, { transform: 'none', opacity: getComputedStyle(el).opacity }],
+      { duration: 460, delay: Math.min(i, 10) * 45, easing: 'cubic-bezier(.2,1.25,.35,1)', fill: 'backwards' }));
+    [document.querySelector('nav'), $('bar'), controls].forEach(el => el.animate(
+      [{ transform: side ? 'translateX(-40px)' : 'translateY(10px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      { duration: 380, easing: 'cubic-bezier(.16,1,.3,1)' }));
+  }
   window.setNav = (...can) => ['back', 'forward', 'reload'].forEach((id, i) => { $(id).disabled = !can[i]; });
   $('key').onclick = () => send('panel:pw');
   $('info').onclick = () => send('panel:site');
@@ -527,6 +554,31 @@
     if (!cards.length) cards.push(make('small', '', 'No extensions yet'));
     $('extbox').replaceChildren(head('puzzle', 'Extensions'), ...cards, iconise(button('Manage extensions', '', 'show:extensions', 'row manage'), 'gear'));
   }
+  // Butterfly's prompts: opening an app, permissions, page messages and sign-in. See ask.rs.
+  let askSeq = null;
+  window.setAsk = a => {
+    const box = $('askbox');
+    if (!a) { askSeq = null; box.replaceChildren(); return; }
+    // A redraw must not wipe what is being typed.
+    if (a.seq === askSeq) return;
+    askSeq = a.seq;
+    const inputs = (a.fields || []).map(([label, value, secret]) => {
+      const e = make('input');
+      e.type = secret ? 'password' : 'text';
+      e.placeholder = label; e.ariaLabel = label; e.value = value;
+      return e;
+    });
+    const reply = values => send('answer:' + a.seq + ':' + JSON.stringify(values));
+    const act = (text, cls, values) => { const b = make('button', cls, text); b.onclick = () => reply(values()); return b; };
+    const ok = act(a.ok, 'btn primary', () => inputs.map(e => e.value));
+    const no = a.no ? act(a.no, 'btn', () => null) : null;
+    inputs.forEach(e => e.onkeydown = k => { if (k.key === 'Enter') ok.click(); });
+    const actions = make('div', 'btns');
+    actions.append(ok, ...(no ? [no] : []));
+    box.replaceChildren(make('h2', '', a.title), make('p', '', a.text), ...inputs, actions);
+    // Enter shouldn't allow something by accident, so a yes/no question starts on "no".
+    (inputs[0] || no || ok).focus();
+  };
   // The Web Store prompt: first a wait for the download, then what the extension can do.
   const may = {
     tabs: 'Read your browsing history', history: 'Read your browsing history', webNavigation: 'Read your browsing history',
@@ -541,7 +593,7 @@
     if (!o || state === offerState) return;
     offerState = state;
     const actions = make('div', 'btns'), cancel = button('Cancel', '', 'extno', 'btn'), body = [];
-    const title = o.error ? 'Could not add it' : o.folder ? 'Add “' + o.name + '” to Rusty?' : 'Add to Rusty';
+    const title = o.error ? 'Could not add it' : o.folder ? 'Add “' + o.name + '” to Butterfly?' : 'Add to Butterfly';
     if (o.error) body.push(make('p', '', o.error));
     else if (!o.folder) body.push(make('p', '', 'Getting ' + o.name + '…'));
     else {
@@ -721,14 +773,18 @@
   };
   // A closed tab folds shut from the width it had; its neighbours follow the layout frame by frame.
   function shut(el) {
-    const width = el.offsetWidth + 'px';
+    // Side tabs are stacked, so they close by height; top tabs close by width.
+    const side = window.V, size = (side ? el.offsetHeight : el.offsetWidth) + 'px';
     el.classList.add('gone');
     if (document.documentElement.classList.contains('calm') || matchMedia('(prefers-reduced-motion:reduce)').matches) return el.remove();
     el.style.animation = 'none';
     // The icon and buttons fade first, so they aren't seen being squashed.
     for (const part of el.children) part.animate({ opacity: 0 }, { duration: 90, fill: 'forwards' });
-    el.animate([
-      { flex: '0 0 ' + width, maxWidth: width },
+    el.animate(side ? [
+      { flex: '0 0 ' + size, height: size },
+      { flex: '0 0 0px', height: '0px', marginBottom: '-4px', opacity: 0 }
+    ] : [
+      { flex: '0 0 ' + size, maxWidth: size },
       { flex: '0 0 0px', maxWidth: '0px', paddingRight: '0px', marginRight: '-2px', opacity: 0 }
     ], { duration: 200, easing: 'cubic-bezier(.2,0,0,1)', fill: 'forwards' }).onfinish = () => el.remove();
   }

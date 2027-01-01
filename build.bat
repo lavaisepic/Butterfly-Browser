@@ -15,6 +15,6 @@ if not exist "target\release\WebView2Loader.dll" (
   exit /b 1
 )
 echo.
-echo Done. Rusty is in target\release and WebView2Loader.dll is next to it.
-start "" "target\release\rusty-browser.exe"
+echo Done. Butterfly is in target\release and WebView2Loader.dll is next to it.
+start "" "target\release\butterfly.exe"
 pause

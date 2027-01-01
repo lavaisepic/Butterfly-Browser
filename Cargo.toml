@@ -3,6 +3,13 @@ name = "rusty-browser"
 version = "1.0.0"
 edition = "2021"
 
+[[bin]]
+name = "butterfly"
+path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"
+
 [dependencies]
 wry = { version = "0.51", features = ["devtools"] }
 tao = "0.33"
