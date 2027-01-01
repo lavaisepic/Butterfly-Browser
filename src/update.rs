@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::Duration;
 
 const REPO: &str = "lavaisepic/Butterfly-Browser";
-const ASSET: &str = if cfg!(target_os = "macos") { "Butterfly-MACOS.zip" } else { "Butterfly-Windows.exe" };
+const ASSET: &str = if cfg!(target_os = "macos") { "Butterfly-Mac.zip" } else { "ButterflySetup.exe" };
 const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone)]

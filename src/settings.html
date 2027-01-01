@@ -161,7 +161,7 @@
     ['reset', 'Reset settings', 'M4 12a8 8 0 1 0 3-6.2M7 2v4h4', [card(row('Restore default settings', 'Keeps bookmarks, history, passwords and extensions', twice('Reset', () => send('reset'))))]],
     null,
     ['extensions', 'Extensions', 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM16.5 3v8M12.5 7h8', [extList, ...group('Chrome Web Store', el('div', { className: 'row form' }, link, addLink), act('Browse the store', 'Open an extension, then press Add to Chrome on its page', 'Open', 'open:https://chromewebstore.google.com/')), ...group('From a folder', act('Add an extension', 'Pick an unpacked extension folder (the one with manifest.json)', 'Add folder', 'extadd'), row('Extensions from Edge or Chrome', 'Pick the version folder inside the browser\'s User Data\\Default\\Extensions'))]],
-    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly 1.0.1', 'Built on Microsoft Edge WebView2')), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
+    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly 1.0.2', 'Built on Microsoft Edge WebView2')), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
   ];
   const aside = document.querySelector('aside'), find = document.getElementById('find');
   let current = 'rec';
