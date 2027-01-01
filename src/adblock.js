@@ -107,8 +107,10 @@ addEventListener('DOMContentLoaded',()=>{
   for(const s of [...ads,'['+HIDDEN+']'])try{sheet.insertRule(s+'{display:none!important}')}catch{}
   document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];
   let waiting=false;
-  const later=()=>{if(waiting)return;waiting=true;setTimeout(()=>{waiting=false;sweep()},700)};
-  new MutationObserver(later).observe(document.body||document.documentElement,{childList:true,subtree:true,characterData:true});
+  // A playing video redraws its clock constantly, so look far less often meanwhile.
+  const busy=()=>[...document.querySelectorAll('video')].some(v=>!v.paused&&!v.ended);
+  const later=()=>{if(waiting)return;waiting=true;setTimeout(()=>{waiting=false;sweep()},busy()?5000:700)};
+  new MutationObserver(later).observe(document.body||document.documentElement,{childList:true,subtree:true});
   later();
   addEventListener('load',later);addEventListener('resize',later);document.addEventListener('fullscreenchange',later);
   if(site==='youtube')setInterval(()=>{const v=document.querySelector('.ad-showing video');if(v&&isFinite(v.duration))v.currentTime=v.duration;document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern')?.click()},100);

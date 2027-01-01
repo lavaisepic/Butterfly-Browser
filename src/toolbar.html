@@ -10,7 +10,8 @@
   .tab { display:flex; align-items:center; flex:0 1 210px; max-width:210px; min-width:0; height:30px; padding-right:4px; overflow:hidden; border-radius:var(--r) var(--r) 0 0; box-shadow:inset 0 -3px 0 var(--g,transparent);
     animation:open .24s cubic-bezier(.16,1,.3,1); transition:background .15s; }
   .tab:hover { background:var(--hover); }
-  .tab.on { background:var(--base); }
+  .tab.on { background:var(--base); box-shadow:inset 0 -3px 0 var(--g,transparent); }
+  .tab:not(.on) .name { color:var(--muted); }
   .tab.gone { pointer-events:none; }
   @keyframes open { from { max-width:0; opacity:0; } }
   .logo { width:16px; height:16px; margin-left:10px; flex:none; }
@@ -46,6 +47,7 @@
   #star.on svg { fill:currentColor; }
   #arc { stroke:var(--accent); }
   #dl svg { width:20px; height:20px; }
+  #dots svg { width:18px; height:18px; stroke-width:2.8; }
   #key svg { width:22px; height:22px; }
   #bar { display:flex; gap:4px; height:32px; padding:0 8px 4px; overflow:hidden; }
   #bar button { display:block; flex:none; height:28px; max-width:170px; padding:0 10px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
@@ -170,7 +172,7 @@
   .vtabs .tab { flex:0 0 36px; height:36px; max-width:none; border-radius:10px; box-shadow:inset 3px 0 0 var(--g,transparent); animation-name:open-side; }
   /* Side tabs are stacked, so they open by height, the reverse of how they close. */
   @keyframes open-side { from { flex-basis:0; height:0; margin-bottom:-4px; opacity:0; } }
-  .vtabs .tab.on { box-shadow:var(--shadow), inset 3px 0 0 var(--g,transparent); font-weight:500; }
+  .vtabs .tab.on { box-shadow:var(--shadow); font-weight:500; }
   .vtabs .tab:not(.on):not(:hover) .x { visibility:hidden; }
   .vtabs #tabs .add { display:flex; flex:0 0 36px; align-items:center; gap:8px; width:100%; height:36px; padding:0 10px; border-radius:10px; opacity:.75; }
   .vtabs #tabs .add::after { content:"New tab"; }
@@ -179,6 +181,19 @@
   .vtabs #bar { margin-left:220px; }
   .vtabs #tabs .win { position:fixed; top:10px; right:0; }
   .vtabs #tabs .win button { height:32px; }
+  .mac #tabs { padding-left:78px; }
+  .mac .win { display:none; }
+  html.mac, .mac body { background:transparent; }
+  .mac nav, .mac #bar { background:var(--base); }
+  /* Mac: room for the traffic lights, and a see-through page area so suggestions don't blank the site. */
+  html.mac.vtabs, .mac.vtabs body { background:transparent; }
+  .mac.vtabs #tabs { padding-top:40px; }
+  .mac.vtabs nav { padding-right:8px; }
+  /* Fills the gap the page's rounded corner leaves. */
+  .mac.vtabs body::after { content:""; position:fixed; left:220px; top:52px; width:12px; height:12px; pointer-events:none; background:radial-gradient(circle at 100% 100%,transparent 11.5px,var(--frame) 12px); }
+  .mac.vtabs:has(#bar:not([hidden])) body::after { top:84px; }
+  /* Saved passwords need Windows. */
+  .nopw [data-sub="pass"], .nopw [data-c="savepdf"] { display:none; }
 </style>
 <div id="tabs"></div>
 <nav>
@@ -197,16 +212,16 @@
 <div id="suggest" hidden></div>
 <div id="menu" hidden><section id="dlbox" hidden></section><section id="pwbox" hidden></section><section id="sitebox" hidden></section><div id="extbox" hidden></div><div id="addbox" hidden></div><div id="askbox" role="dialog" hidden></div><div id="main"><div class="tiles"><button data-c="new"><b data-i="plus"></b>New tab</button><button data-c="newwin"><b data-i="window"></b>New window</button><button data-c="private"><b data-i="private"></b>Private</button></div><section>
 <button class="row" data-sub="pass"><b data-i="key">Passwords and autofill</b><small>›</small></button><button class="row" data-sub="hist"><b data-i="history">History</b><small>›</small></button><button class="row" data-c="show:downloads"><b data-i="download">Downloads</b><small>Ctrl+J</small></button><button class="row" data-sub="marks"><b data-i="star">Bookmarks</b><small>›</small></button><button class="row" data-sub="groups"><b data-i="grid">Tab groups</b><small>›</small></button><button class="row" data-sub="ext"><b data-i="puzzle">Extensions</b><small>›</small></button><button class="row" data-c="show:clear"><b data-i="trash">Delete browsing data</b><small>Ctrl+Shift+Del</small></button>
-</section><section class="zoom"><b data-i="search">Zoom</b><button id="out">−</button><span id="level"></span><button id="in">+</button><i></i><button title="Full screen" data-c="full" data-i="full"></button></section><section>
+</section><section class="zoom"><b data-i="zoom">Zoom</b><button id="out">−</button><span id="level"></span><button id="in">+</button><i></i><button title="Full screen" data-c="full" data-i="full"></button></section><section>
 <button class="row" data-c="print"><b data-i="print">Print</b><small>Ctrl+P</small></button><button class="row" id="translate"><b data-i="globe">Translate</b></button><button class="row" data-sub="find"><b data-i="search">Find and edit</b><small>›</small></button><button class="row" data-sub="share"><b data-i="copy">Save and share</b><small>›</small></button><button class="row" data-sub="tools"><b data-i="code">More tools</b><small>›</small></button>
-</section><div class="foot"><button class="row" data-c="exit"><b data-i="power">Exit</b></button><button class="row" data-c="show:settings"><b data-i="gear">Settings</b></button><button class="row" data-sub="help"><b data-i="help">Help</b><small>›</small></button></div></div></div>
+</section><div class="foot"><button class="row" data-c="show:settings"><b data-i="gear">Settings</b></button><button class="row" data-sub="help"><b data-i="help">Help</b><small>›</small></button><button class="row" data-c="exit"><b data-i="power">Exit</b></button></div></div></div>
 <div class="sub" id="s-pass" hidden><section><button class="row" data-c="show:passwords"><b data-i="key">Manage passwords</b></button><button class="row" data-c="pwfill"><b data-i="key">Fill password on this page</b></button></section></div>
 <div class="sub" id="s-hist" hidden><section><button class="row" data-c="show:history"><b data-i="history">Show all history</b><small>Ctrl+H</small></button><div id="recent"></div></section></div>
 <div class="sub" id="s-marks" hidden><section><button class="row" data-c="mark"><b data-i="star">Bookmark this tab</b><small>Ctrl+D</small></button><div id="marks"></div></section></div>
 <div class="sub" id="s-groups" hidden><section><p>Add this tab to a group</p><button class="row" data-c="group:0"><b><em data-g="0"></em>No group</b></button><button class="row" data-c="group:1"><b><em data-g="1"></em>Orange</b></button><button class="row" data-c="group:2"><b><em data-g="2"></em>Blue</b></button><button class="row" data-c="group:3"><b><em data-g="3"></em>Green</b></button><button class="row" data-c="group:4"><b><em data-g="4"></em>Purple</b></button><div id="grouped"></div></section></div>
 <div class="sub" id="s-ext" hidden><section><button class="row" data-c="show:extensions"><b data-i="puzzle">Manage extensions</b></button><button class="row" data-c="extensions"><b data-i="window">Open extensions folder</b></button></section></div>
 <div class="sub" id="s-find" hidden><section><input id="find" placeholder="Find on page, then press Enter"></section></div>
-<div class="sub" id="s-share" hidden><section><button class="row" id="install" data-c="install"><b data-i="download">Install page as app</b></button><button class="row" id="copy"><b data-i="copy">Copy link</b></button><button class="row" data-c="print"><b data-i="print">Save page as PDF</b></button><p>In the print window, choose Save as PDF.</p></section></div>
+<div class="sub" id="s-share" hidden><section><button class="row" id="install" data-c="install"><b data-i="download">Install page as app</b></button><button class="row" id="copy"><b data-i="copy">Copy link</b></button><button class="row" data-c="savepdf"><b data-i="print">Save page as PDF</b></button></section></div>
 <div class="sub" id="s-tools" hidden><section><button class="row" data-c="devtools"><b data-i="code">Developer tools</b></button><button class="row" data-c="downloads"><b data-i="download">Open Downloads folder</b></button></section></div>
 <div class="sub" id="s-help" hidden><section><button class="row" data-c="show:about"><b data-i="key">Keyboard shortcuts</b></button><p>Butterfly 1.0</p></section></div>
 <div id="page" hidden>
@@ -216,8 +231,8 @@
 <script>
   const input = document.getElementById('url'), strip = document.getElementById('tabs');
   const send = m => window.ipc.postMessage(m);
-  const icons = {'sound': 'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11', 'muted': 'M4 9v6h4l5 4V5L8 9zM16.5 9.5l5 5M21.5 9.5l-5 5', 'tune': 'M4 8h9M19 8h1M16 5a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM4 16h1M11 16h9M8 13a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'lock': 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', 'cookie': 'M12 3a9 9 0 1 0 9 9 4 4 0 0 1-4-4 4 4 0 0 1-5-5zM9 9.5h.01M8 15h.01M14 14.5h.01', 'link': 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', 'folder': 'M3 6h6l2 2h10v11H3z', 'file': 'M6 3h8l4 4v14H6zM14 3v4h4', 'eye': 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'open': 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', 'back': 'M19 12H5M11 18l-6-6 6-6', 'forward': 'M5 12h14M13 6l6 6-6 6', 'reload': 'M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7', 'home': 'M3 11l9-8 9 8M5 10v10h14V10', 'star': 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', 'menu': 'M12 5h.01M12 12h.01M12 19h.01', 'plus': 'M12 5v14M5 12h14', 'x': 'M6 6l12 12M18 6L6 18', 'min': 'M5 12h14', 'max': 'M6 6h12v12H6z', 'window': 'M3 5h18v14H3zM3 9h18', 'private': 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', 'history': 'M12 7v5l3 2M3 12a9 9 0 1 0 9-9 9 9 0 0 0-7 3.5M4 3v4h4', 'download': 'M12 4v11M7 10l5 5 5-5M5 20h14', 'pin': 'M9 4h6l-1 6 3 4H7l3-4zM12 14v7', 'unpin': 'M9 4h6l-1 6 3 4H7l3-4zM12 14v7M4 4l16 16', 'puzzle': 'M9 6a2.5 2.5 0 0 1 5 0h4v5a2.5 2.5 0 0 1 0 5v4h-4.500a2 2 0 0 0-4 0H5v-4.500a2 2 0 0 0 0-4V6z', 'full': 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', 'print': 'M7 9V3h10v6M7 17H3V9h18v8h-4M7 14h10v7H7z', 'copy': 'M9 9h11v11H9zM5 15H4V4h11v1', 'code': 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'globe': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18', 'key':'M10.63 9.68L21.18 9.68L23.50 12.00L21.65 13.97L19.97 12.52L18.46 14.09L17.01 12.64L15.51 14.09L14.06 12.64L12.67 14.14L10.70 14.14A5.33 5.33 0 1 1 10.63 9.68zM2.04 12.00a1.65 1.65 0 1 0 3.30 0a1.65 1.65 0 1 0 -3.30 0z','grid':'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z','trash':'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13','search':'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5','help':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01','gear': 'M4 7h10M18 7h2M14 5v4h4V5zM4 17h2M10 17h10M6 15v4h4v-4z', 'power': 'M12 3v9M7 6a8 8 0 1 0 10 0', 'user':'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-4 4-6 8-6s7 2 8 6', 'gauge':'M4 18a9 9 0 1 1 16 0M12 14l4-4', 'spark':'M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM18 3v4M16 5h4', 'palette':'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.500 3-4 0-5-4-9-9-9zM7.500 11h.01M10 7.500h.01M15 7.500h.01', 'lang':'M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 9c2 3 4 5 7 6M12 21l4.500-10 4.500 10M14 17h5', 'access':'M12 4h.01M5 8l7 1 7-1M12 9v5l-3 7M12 14l3 7', 'wrench':'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', 'reset':'M4 12a8 8 0 1 0 3-6.200M7 2v4h4', 'info':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01'};
-  const svg = n => `<svg class="${n === 'key' ? 'solid' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[n]}"/></svg>`;
+  const icons = {'sound': 'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11', 'muted': 'M4 9v6h4l5 4V5L8 9zM16.5 9.5l5 5M21.5 9.5l-5 5', 'tune': 'M4 8h9M19 8h1M16 5a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM4 16h1M11 16h9M8 13a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'lock': 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', 'cookie': 'M12 3a9 9 0 1 0 9 9 4 4 0 0 1-4-4 4 4 0 0 1-5-5zM9 9.5h.01M8 15h.01M14 14.5h.01', 'link': 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', 'folder': 'M3 6h6l2 2h10v11H3z', 'file': 'M6 3h8l4 4v14H6zM14 3v4h4', 'eye': 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'open': 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', 'back': 'M19 12H5M11 18l-6-6 6-6', 'forward': 'M5 12h14M13 6l6 6-6 6', 'reload': 'M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7', 'home': 'M3 11l9-8 9 8M5 10v10h14V10', 'star': 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', 'menu': 'M12 5h.01M12 12h.01M12 19h.01', 'plus': 'M12 5v14M5 12h14', 'x': 'M6 6l12 12M18 6L6 18', 'min': 'M5 12h14', 'max': 'M6 6h12v12H6z', 'window': 'M3 5h18v14H3zM3 9h18', 'private': 'M3 11h18M6 11l2-6h8l2 6M7 14a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM17 14a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM10 17c1-1 3-1 4 0', 'zoom': 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5M8 11h6M11 8v6', 'history': 'M12 7v5l3 2M3 12a9 9 0 1 0 9-9 9 9 0 0 0-7 3.5M4 3v4h4', 'download': 'M12 4v11M7 10l5 5 5-5M5 20h14', 'pin': 'M9 4h6l-1 6 3 4H7l3-4zM12 14v7', 'unpin': 'M9 4h6l-1 6 3 4H7l3-4zM12 14v7M4 4l16 16', 'puzzle': 'M9 6a2.5 2.5 0 0 1 5 0h4v5a2.5 2.5 0 0 1 0 5v4h-4.500a2 2 0 0 0-4 0H5v-4.500a2 2 0 0 0 0-4V6z', 'full': 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', 'print': 'M7 9V3h10v6M7 17H3V9h18v8h-4M7 14h10v7H7z', 'copy': 'M9 9h11v11H9zM5 15H4V4h11v1', 'code': 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'globe': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18', 'key':'M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 12h9M18 12v3M21 12v3','grid':'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z','trash':'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13','search':'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5','help':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01','gear': 'M4 7h10M18 7h2M14 5v4h4V5zM4 17h2M10 17h10M6 15v4h4v-4z', 'power': 'M12 3v9M7 6a8 8 0 1 0 10 0', 'user':'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-4 4-6 8-6s7 2 8 6', 'gauge':'M4 18a9 9 0 1 1 16 0M12 14l4-4', 'spark':'M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM18 3v4M16 5h4', 'palette':'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.500 3-4 0-5-4-9-9-9zM7.500 11h.01M10 7.500h.01M15 7.500h.01', 'lang':'M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 9c2 3 4 5 7 6M12 21l4.500-10 4.500 10M14 17h5', 'access':'M12 4h.01M5 8l7 1 7-1M12 9v5l-3 7M12 14l3 7', 'wrench':'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', 'reset':'M4 12a8 8 0 1 0 3-6.200M7 2v4h4', 'info':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01'};
+  const svg = n => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[n]}"/></svg>`;
   const iconise = (b, n) => { b.insertAdjacentHTML('afterbegin', svg(n)); return b; };
   document.querySelectorAll('[data-i]').forEach(e => iconise(e, e.dataset.i));
   const button = (text, title, msg, cls) => {
@@ -268,6 +283,8 @@
   $('star').onclick = () => { const i = marks.findIndex(m => m[1] === here); send(i < 0 ? 'mark' : 'unmark:' + i); };
   if (window.PAGE) { document.documentElement.classList.add('settings'); $('page').hidden = false; $('p-' + PAGE).hidden = false; }
   if (window.POPUP) document.documentElement.classList.add('popup');
+  else if (!window.PAGE && navigator.platform.startsWith('Mac')) document.documentElement.classList.add('mac');
+  if (navigator.platform.startsWith('Mac')) document.documentElement.classList.add('nopw');
   addEventListener('keydown', e => { if (e.key === 'Escape') send('closemenu'); });
   if (!window.POPUP) addEventListener('mousedown', e => {
     if (!e.target.closest('#dots, #dl, #key, #info, #ext, #pins')) send('closemenu');
@@ -380,7 +397,7 @@
     }
     const before = new Map([...els.values()].map(e => [e, e.offsetLeft]));
     let last = null;
-    titles.forEach(([id, title, link, group, sound], i) => {
+    titles.forEach(([id, title, link, group, sound, favicon], i) => {
       let el = els.get(String(id));
       if (!el) {
         el = document.createElement('div');
@@ -393,6 +410,7 @@
         logo.className = 'logo';
         logo.alt = '';
         logo.draggable = false;
+        logo.onclick = name.onclick;
         el.onpointerdown = e => drag(el, e);
         el.onanimationend = () => { el.style.animation = 'none'; };
         logo.onerror = () => { logo.src = blank; };
@@ -418,7 +436,7 @@
         speaker.title = sound === 2 ? 'Unmute tab' : 'Mute tab';
       }
       // The site's own icon; changed only when the site does, so it never flickers.
-      const icon = link.startsWith('rusty:') ? 'data:image/svg+xml,' + encodeURIComponent(svg('gear').replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="gray" stroke-width="2"')) : /^https?:/.test(link) ? new URL('/favicon.ico', link).href : blank;
+      const icon = link.startsWith('rusty:') ? 'data:image/svg+xml,' + encodeURIComponent(svg('gear').replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="gray" stroke-width="2"')) : favicon || (/^https?:/.test(link) ? new URL('/favicon.ico', link).href : blank);
       if (el.dataset.icon !== icon) el.firstChild.src = el.dataset.icon = icon;
     });
     // Tabs that changed places slide there.

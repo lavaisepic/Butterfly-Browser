@@ -32,9 +32,15 @@ impl Win {
     pub fn new(target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, key: u32, cfg: &Value) -> Result<Win, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
             .with_title("Butterfly")
-            .with_decorations(false)
-            .with_inner_size(LogicalSize::new(1100.0, 750.0))
-            .build(target)?;
+            .with_decorations(cfg!(target_os = "macos"))
+            .with_inner_size(LogicalSize::new(1100.0, 750.0));
+        // On a Mac, keep the real red, yellow and green buttons over the tab strip.
+        #[cfg(target_os = "macos")]
+        let window = {
+            use tao::platform::macos::WindowBuilderExtMacOS;
+            window.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
+        };
+        let window = window.build(target)?;
         window.set_background_color(Some(backdrop(&window, cfg)));
         #[cfg(windows)]
         {

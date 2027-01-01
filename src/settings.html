@@ -19,6 +19,7 @@
   .row { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:56px; padding:10px 0; }
   .row > span:first-child { flex:1; min-width:0; overflow-wrap:anywhere; }
   .row small { display:block; margin-top:2px; }
+  .badge { margin-left:8px; padding:1px 7px; border-radius:9px; background:var(--tint); font-size:11px; font-style:normal; white-space:nowrap; }
   select, input[type=text], input[type=password] { width:200px; }
   textarea { width:280px; height:76px; resize:vertical; }
   #notice { position:fixed; right:20px; bottom:20px; max-width:360px; margin:0; padding:12px 16px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); box-shadow:var(--shadow); }
@@ -61,7 +62,7 @@
     suggest: ['Search suggestions', 'Sends what you type to your search engine. Off in private windows. Not available for Startpage, Yahoo or Custom', onoff('on')],
     searchurl: ['Custom search address', 'Put %s where the search words go', { type: 'text', def: '', hint: 'https://example.com/?q=%s' }],
     savepw: ['Offer to save passwords', 'A save button appears next to the address bar', onoff('on')],
-    fill: ['Autofill forms', 'Names, addresses and other form fields', onoff('on')],
+    fill: ['Autofill', 'Suggests emails, usernames and phone numbers you typed on a site. Applies to new tabs', onoff('on')],
     tracking: ['Tracking prevention', '', pick('balanced', ['off', 'Off'], ['basic', 'Basic'], ['balanced', 'Balanced'], ['strict', 'Strict'])],
     ads: ['Block ads and trackers', 'Blocks ad servers, hides ad boxes and skips video ads. Needs a restart', onoff('on')],
     spinner: ['Loading spinner', 'Covers a page while it loads', onoff('on')],
@@ -86,7 +87,9 @@
   const act = (title, desc, text, cmd) => row(title, desc, button(text, () => send(cmd)));
   function row(title, desc, ...controls) {
     const label = el('span', {}, title);
-    if (desc) label.append(el('small', { textContent: desc }));
+    const note = desc.replace(/\.? ?Needs a restart$/, '');
+    if (note !== desc) label.append(el('em', { className: 'badge', textContent: 'Needs restart' }));
+    if (note) label.append(el('small', { textContent: note }));
     return el('div', { className: 'row' }, label, ...controls);
   }
   function setting(key) {
@@ -112,7 +115,13 @@
   }
   const card = (...rows) => el('div', { className: 'card' }, ...rows.map(r => typeof r === 'string' ? setting(r) : r));
   const group = (title, ...rows) => [el('h3', { textContent: title }), card(...rows)];
-  const restart = () => act('Restart Butterfly', 'Applies settings marked "Needs a restart". Close other Butterfly windows first', 'Restart', 'restart');
+  const restart = () => {
+    const r = act('Restart Butterfly', 'Applies settings marked “Needs restart”. Close other Butterfly windows first', 'Restart', 'restart');
+    r.querySelector('button').classList.add('restart');
+    return r;
+  };
+  // What those settings were when this page opened, to light up Restart after a change.
+  let boot;
 
   const clearBox = (value, title, on) => row(title, '', el('input', { type: 'checkbox', className: 'sw clear', value, checked: !!on }));
   const range = el('select', {}, ...[['3600', 'Last hour'], ['86400', 'Last 24 hours'], ['604800', 'Last 7 days'], ['0', 'All time']].map(([v, t]) => new Option(t, v)));
@@ -129,13 +138,15 @@
     site.value = user.value = pass.value = '';
   });
   const folder = el('small', { textContent: 'Your Windows Downloads folder' });
-  const shortcuts = 'Ctrl+N new window, Ctrl+T new tab, Ctrl+W close, Ctrl+L address, Ctrl+Tab next tab, Ctrl+F find, Ctrl+P print, Ctrl+H history, Ctrl+J downloads, Ctrl+D bookmark, Ctrl+Shift+Delete delete data, F11 full screen';
+  const shortcuts = 'Ctrl+N new window, Ctrl+T new tab, Ctrl+W close, Ctrl+L address, Ctrl+R (Cmd+R on Mac) reload, F5 reload, Ctrl+Tab next tab, Ctrl+F find, Ctrl+P print, Ctrl+H history, Ctrl+J downloads, Ctrl+D bookmark, Ctrl+Shift+Delete delete data, F11 full screen';
   const link = el('input', { type: 'text', placeholder: 'Paste a Chrome Web Store link' });
   link.setAttribute('aria-label', 'Chrome Web Store link');
   const addLink = button('Add', () => { if (link.value.trim()) { send('addstore:' + link.value.trim()); notice('Downloading…'); link.value = ''; } });
+  // Saved passwords need Windows.
+  const mac = navigator.platform.startsWith('Mac');
   const panes = [
     ['rec', 'Recommended', 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', [...group('Make it yours', 'theme', 'accent', 'bookbar', 'vtabs', 'search'), ...group('Make it faster', 'saver', 'gpu', 'keep', 'ads', restart()), ...group('Finish setting up', act('Default browser', 'Open links from other apps in Butterfly', 'Make default', 'default'))]],
-    ['passwords', 'Passwords and autofill', 'M10.63 9.68L21.18 9.68L23.50 12.00L21.65 13.97L19.97 12.52L18.46 14.09L17.01 12.64L15.51 14.09L14.06 12.64L12.67 14.14L10.70 14.14A5.33 5.33 0 1 1 10.63 9.68zM2.04 12.00a1.65 1.65 0 1 0 3.30 0a1.65 1.65 0 1 0 -3.30 0z', [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
+    ['passwords', mac ? 'Autofill' : 'Passwords and autofill', 'M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 12h9M18 12v3M21 12v3', mac ? [card('fill')] : [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
     ['privacy', 'Privacy and security', 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', [...group('Protection', 'tracking', 'ads', 'popups', 'js', act('Private window', 'No history is kept', 'Open', 'private')), ...group('History', 'remember', 'clearexit'), ...group('Site permissions', 'camera', 'mic', 'location', 'notifications'), ...group('Delete browsing data', clearBox('h', 'Browsing history', 1), clearBox('c', 'Cookies and cache (signs you out)'), clearBox('d', 'Download list'), row('History from', '', range), row('', '', wipe))]],
     ['speed', 'Performance', 'M4 18a9 9 0 1 1 16 0M12 14l4-4', [card('spinner', 'saver', 'keep', 'fewer', 'gpu', 'smooth', act('Memory use', 'Shows what each tab and extension is using', 'View', 'taskman'), restart())]],
     ['look', 'Appearance', 'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.5 3-4 0-5-4-9-9-9zM7.5 11h.01M10 7.5h.01M15 7.5h.01', [...group('Colours', 'theme', 'accent', 'forcedark'), ...group('Toolbar and new tab', 'homebtn', 'bookbar', 'vtabs', 'clock', 'links'), ...group('Size and motion', 'zoom', 'motion')]],
@@ -150,7 +161,7 @@
     ['reset', 'Reset settings', 'M4 12a8 8 0 1 0 3-6.2M7 2v4h4', [card(row('Restore default settings', 'Keeps bookmarks, history, passwords and extensions', twice('Reset', () => send('reset'))))]],
     null,
     ['extensions', 'Extensions', 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM16.5 3v8M12.5 7h8', [extList, ...group('Chrome Web Store', el('div', { className: 'row form' }, link, addLink), act('Browse the store', 'Open an extension, then press Add to Chrome on its page', 'Open', 'open:https://chromewebstore.google.com/')), ...group('From a folder', act('Add an extension', 'Pick an unpacked extension folder (the one with manifest.json)', 'Add folder', 'extadd'), row('Extensions from Edge or Chrome', 'Pick the version folder inside the browser\'s User Data\\Default\\Extensions'))]],
-    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly 1.0', 'Built on Microsoft Edge WebView2')), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
+    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly 1.0.1', 'Built on Microsoft Edge WebView2')), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
   ];
   const aside = document.querySelector('aside'), find = document.getElementById('find');
   let current = 'rec';
@@ -187,7 +198,7 @@
     const [key, title, path, body] = p;
     const b = el('button', { title, onclick: () => show(key) });
     b.dataset.go = key;
-    b.innerHTML = `<svg class="${key === 'passwords' ? 'solid' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+    b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
     b.append(el('span', { textContent: title }));
     aside.append(b);
     const pane = el('div', {}, el('h2', { textContent: title }), ...body);
@@ -210,6 +221,9 @@
       if (input.dataset.k === 'zoom') v = Number(v).toFixed(1);
       if (c.type === 'switch') input.checked = v === 'on'; else input.value = v;
     }
+    const now = Object.keys(S).filter(k => S[k][1].endsWith('Needs a restart')).map(k => cfg[k] ?? S[k][2].def).join();
+    boot ??= now;
+    document.querySelectorAll('.restart').forEach(b => b.classList.toggle('primary', now !== boot));
     const root = document.documentElement;
     root.style.colorScheme = cfg.theme || 'light dark';
     root.style.setProperty('--accent', cfg.accent || '#3a76e0');

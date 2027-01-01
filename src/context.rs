@@ -21,6 +21,8 @@ struct Open {
     items: String,
     height: f64,
     wide: bool,
+    /// The engine's "Print" entry, which Butterfly carries out itself.
+    print: Option<i32>,
 }
 
 thread_local! {
@@ -34,18 +36,20 @@ pub fn attach(view: &WebView, proxy: &Tx) -> windows_core::Result<()> {
         finish(None);
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (items, height, wide, deferral) = unsafe {
-            let items = read(&args.MenuItems()?)?;
+        let (items, height, wide, print, deferral) = unsafe {
+            let list = args.MenuItems()?;
+            let items = read(&list)?;
+            let print = print_command(&list)?;
             if items.is_empty() {
                 return Ok(());
             }
             let (height, wide) = measure(&items);
             args.SetHandled(true)?;
-            (Value::from(items).to_string(), height, wide, args.GetDeferral()?)
+            (Value::from(items).to_string(), height, wide, print, args.GetDeferral()?)
         };
         let mut at = Default::default();
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) };
-        let open = Open { seq, window: 0, from_toolbar: false, args, deferral, at: (at.x, at.y), items, height, wide };
+        let open = Open { seq, window: 0, from_toolbar: false, args, deferral, at: (at.x, at.y), items, height, wide, print };
         OPEN.with(|o| *o.borrow_mut() = Some(open));
         let _ = proxy.send_event(Msg::Context(seq));
         Ok(())
@@ -78,6 +82,23 @@ unsafe fn read(list: &ICoreWebView2ContextMenuItemCollection) -> windows_core::R
         out.push(serde_json::json!([webview2_com::take_pwstr(label), webview2_com::take_pwstr(keys), id, on.as_bool(), checked.as_bool(), sub]));
     }
     Ok(out)
+}
+
+/// The number of the engine's own "Print" entry, if this menu has one.
+unsafe fn print_command(list: &ICoreWebView2ContextMenuItemCollection) -> windows_core::Result<Option<i32>> {
+    let mut count = 0;
+    list.Count(&mut count)?;
+    for i in 0..count {
+        let item = list.GetValueAtIndex(i)?;
+        let mut name = PWSTR::null();
+        item.Name(&mut name)?;
+        if webview2_com::take_pwstr(name) == "print" {
+            let mut id = 0;
+            item.CommandId(&mut id)?;
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// How tall the popup window must be, and whether it needs room for a submenu.
@@ -114,10 +135,14 @@ pub fn from_toolbar() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.from_toolbar))
 }
 
-pub fn choose(seq: u32, command: i32) {
-    if OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.seq == seq)) {
-        finish(Some(command));
-    }
+/// True if the pick was "Print", which the caller has to do.
+pub fn choose(seq: u32, command: i32) -> bool {
+    let Some(print) = OPEN.with(|o| o.borrow().as_ref().filter(|open| open.seq == seq).map(|open| open.print == Some(command))) else {
+        return false;
+    };
+    // Telling the engine nothing was picked stops its own print window.
+    finish((!print).then_some(command));
+    print
 }
 
 pub fn cancel(window: u32) {

@@ -2,11 +2,18 @@
 //! page dialogs and HTTP sign-in.
 use super::*;
 use std::cell::RefCell;
+#[cfg(windows)]
 use webview2_com::{take_pwstr, Microsoft::Web::WebView2::Win32::*};
+#[cfg(windows)]
 use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 
+#[cfg(windows)]
+type Done = windows_core::Result<()>;
+#[cfg(not(windows))]
+type Done = Result<(), String>;
+
 /// What was typed, or None if the person said no or dismissed it.
-type Reply = Box<dyn FnOnce(Option<Vec<String>>) -> windows_core::Result<()>>;
+type Reply = Box<dyn FnOnce(Option<Vec<String>>) -> Done>;
 struct Ask { seq: u32, window: u32, view: Value, reply: Reply, proxy: Tx }
 
 // A queue, because a site can ask for camera and microphone at once.
@@ -23,6 +30,17 @@ fn push(proxy: &Tx, mut view: Value, reply: Reply) {
     if first {
         let _ = proxy.send_event(Msg::Prompt(seq));
     }
+}
+
+/// One of Butterfly's own yes/no questions; `yes` runs only if the person agrees.
+pub fn confirm(proxy: &Tx, title: &str, text: &str, ok: &str, no: &str, yes: impl FnOnce() + 'static) {
+    let view = serde_json::json!({ "title": title, "text": text, "ok": ok, "no": no });
+    push(proxy, view, Box::new(move |reply| {
+        if reply.is_some() {
+            yes();
+        }
+        Ok(())
+    }));
 }
 
 pub fn claim(seq: u32, window: u32) -> bool {
@@ -53,15 +71,18 @@ pub fn cancel(window: u32) {
     }
 }
 
+#[cfg(windows)]
 fn string(get: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> windows_core::Result<String> {
     let mut s = PWSTR::null();
     get(&mut s)?;
     Ok(take_pwstr(s))
 }
+#[cfg(windows)]
 fn site(url: &str) -> String {
     passwords::origin(url).unwrap_or_else(|| "This page".into())
 }
 
+#[cfg(windows)]
 pub fn attach(view: &WebView, proxy: &Tx, cfg: &Value) -> windows_core::Result<()> {
     let core = unsafe { view.controller().CoreWebView2()? };
 

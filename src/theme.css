@@ -56,3 +56,15 @@ svg.solid { fill:currentColor; stroke:none; fill-rule:evenodd; }
 [hidden] { display:none !important; }
 .calm * { animation:none !important; transition:none !important; }
 @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
+
+/* Drop-down lists are drawn by Butterfly too, not by the engine. */
+@supports (appearance:base-select) {
+  select, ::picker(select) { appearance:base-select; }
+  select { display:inline-flex; align-items:center; min-height:0; background-color:var(--field); color:var(--ink); }
+  select::picker-icon { display:none; }
+  ::picker(select) { margin:4px 0; padding:4px; max-height:280px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); color:var(--ink); box-shadow:var(--shadow); }
+  option { display:flex; align-items:center; min-height:30px; padding:0 10px; border-radius:var(--r); background:none; }
+  option::checkmark { display:none; }
+  option:hover, option:focus-visible { background:var(--hover); }
+  option:checked { background:var(--tint); }
+}
