@@ -17,8 +17,6 @@ mod ask;
 mod update;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(target_os = "linux")]
-mod linux_ext;
 /// Opens a folder or file with whatever the system uses for it.
 const OPENER: &str = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
 
