@@ -4,7 +4,7 @@
 
 ---
 
-<img width="1100" height="750" alt="image" src="https://github.com/user-attachments/assets/89d53099-0309-40c3-8660-ecb2aaf26b73" />
+<img width="1100" height="750" alt="Butterfly" src="https://github.com/user-attachments/assets/6eb4d661-ca9d-4087-ab17-c1ef751ccf74" />
 
 ### A fast, private, lightweight browser for Windows, macOS and Linux.
 
