@@ -961,6 +961,8 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
         .with_document_title_changed_handler(move |t| {
             let _ = title.send_event(Msg::Title(id, t));
         });
+    #[cfg(not(windows))]
+    let builder = builder.with_initialization_script_for_main_only(CTX, false);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.with_new_window_req_handler(move |url| {
             if text(&load_cfg(), "popups", "tabs") != "block" {
@@ -1049,10 +1051,10 @@ fn extra() -> bool {
     std::env::args().len() > 1
 }
 
-/// Asks Butterfly for its own right-click menu. Typing fields keep the system menu,
-/// so Cut, Copy and Paste still work.
+/// Asks Butterfly for its own right-click menu on every website and in every frame.
+/// Typing fields keep the system menu, so Cut, Copy and Paste still work.
 #[allow(dead_code)]
-const CTX: &str = r#"if(!window.POPUP&&window.ipc&&window.top===window.self&&!window.__bfctx){window.__bfctx=1;addEventListener('contextmenu',e=>{const t=e.target;const ed=t&&(t.isContentEditable||t.closest&&t.closest('input,textarea,[contenteditable=""],[contenteditable="true"]'));if(ed)return;e.preventDefault();const a=t.closest&&t.closest('a[href]');let link='';try{link=a&&/^(https?|mailto):/i.test(a.href)?a.href:''}catch(x){}window.ipc.postMessage('ctxreq:'+JSON.stringify({x:e.clientX,y:e.clientY,link}));},true)}"#;
+const CTX: &str = r#"if(!window.POPUP&&!window.__bfctx&&(window.top!==window.self||window.ipc)){window.__bfctx=1;const path=e=>e.composedPath?e.composedPath():[e.target];const edit=e=>path(e).some(n=>n&&n.nodeType===1&&(n.isContentEditable||/^(INPUT|TEXTAREA)$/.test(n.tagName)||(n.getAttribute&&(n.getAttribute('contenteditable')===''||n.getAttribute('contenteditable')==='true'))));const link=e=>{for(const n of path(e)){if(n&&n.tagName==='A'&&typeof n.href==='string'&&/^(https?|mailto):/i.test(n.href))return n.href}return ''};const send=(x,y,l)=>{const d={x:x,y:y,link:l||''};if(window.top===window.self){if(window.ipc)window.ipc.postMessage('ctxreq:'+JSON.stringify(d))}else{try{window.parent.postMessage({__bfctx:d},'*')}catch(e){}}};addEventListener('contextmenu',e=>{if(!e.isTrusted||edit(e))return;e.preventDefault();send(e.clientX,e.clientY,link(e))},true);addEventListener('message',e=>{const d=e.data&&e.data.__bfctx;if(!d)return;let f=null;try{for(const n of document.querySelectorAll('iframe,frame')){if(n.contentWindow===e.source){f=n;break}}}catch(x){}if(!f)return;const r=f.getBoundingClientRect();send((r.left||0)+(+d.x||0),(r.top||0)+(+d.y||0),d.link)})}"#;
 
 /// A page's right-click request. Only macOS and Linux use it; Windows asks the engine.
 fn ctx_request(body: &str) -> Option<Msg> {
@@ -1185,7 +1187,7 @@ fn open_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result
         };
         let builder = ui(proxy, &format!("window.PAGE='{name}';window.VERSION={}", serde_json::json!(env!("CARGO_PKG_VERSION"))), html);
         #[cfg(not(windows))]
-        let builder = builder.with_initialization_script(CTX);
+        let builder = builder.with_initialization_script_for_main_only(CTX, false);
         let view = builder
             .with_background_color(backdrop(window, cfg))
             .with_bounds(layout(window).1)
@@ -2451,7 +2453,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let clock = proxy.clone();
         std::thread::spawn(move || {
             while clock.send_event(Msg::Tick).is_ok() {
-                std::thread::sleep(std::time::Duration::from_millis(120));
+                std::thread::sleep(std::time::Duration::from_millis(60));
             }
         });
     }
@@ -2520,7 +2522,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         if let Event::UserEvent(Msg::Tick) = event {
             beat = beat.wrapping_add(1);
-            if beat % 8 == 0 {
+            if beat % 16 == 0 {
                 let mut now: Vec<u32> = wins.iter().flat_map(|w| &w.views).filter(|v| playing(&v.1)).map(|v| v.0).collect();
                 now.sort_unstable();
                 if now != sounding {
@@ -3499,7 +3501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 items.push(serde_json::json!(["Bookmark page...", "", "mark", web, false, []]));
                 items.push(serde_json::json!(["Select all", "", "selectall", true, false, []]));
                 items.push(Value::Null);
-                items.push(serde_json::json!(["Developer tools", "", "devtools", web || internal(&tabs[active].url).is_some(), false, []]));
+                items.push(serde_json::json!(["Inspect element", "", "inspect", web || internal(&tabs[active].url).is_some(), false, []]));
                 // The click is relative to the page, which sits below the toolbar and beside side tabs.
                 let scale = window.scale_factor();
                 let origin = window.inner_position().unwrap_or(dpi::PhysicalPosition::new(0, 0));

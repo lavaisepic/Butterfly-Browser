@@ -1,6 +1,6 @@
 //! The few things macOS needs that Windows does differently.
 use objc2::{msg_send, runtime::AnyObject, sel};
-use objc2_foundation::{NSEdgeInsets, NSRect};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect};
 use tao::window::Window;
 use tao::platform::macos::WindowExtMacOS;
 use wry::{WebView, WebViewExtMacOS};
@@ -20,6 +20,25 @@ pub fn top_inset(window: &Window) -> f64 {
         if mask & (1 << 14) == 0 {
             return 0.0;
         }
+        // In full screen AppKit moves the title bar into a window of its own. It slides down
+        // from above the screen together with the menu bar. Its bottom edge tells how far the
+        // bars reach over this window: 0 while hidden, their full height when shown.
+        let button: *mut AnyObject = msg_send![w, standardWindowButton: 0isize];
+        if !button.is_null() {
+            let parent: *mut AnyObject = msg_send![button, superview];
+            let titlebar: *mut AnyObject = if parent.is_null() { std::ptr::null_mut() } else { msg_send![parent, superview] };
+            if !titlebar.is_null() {
+                let host: *mut AnyObject = msg_send![titlebar, window];
+                if !host.is_null() && host != w {
+                    let origin = NSPoint::new(0.0, 0.0);
+                    let inside: NSPoint = msg_send![titlebar, convertPoint: origin, toView: std::ptr::null_mut::<AnyObject>()];
+                    let on_screen: NSPoint = msg_send![host, convertPointToScreen: inside];
+                    let frame: NSRect = msg_send![w, frame];
+                    return (frame.origin.y + frame.size.height - on_screen.y).max(0.0);
+                }
+            }
+        }
+        // Fallback: older macOS keeps the title bar in the window itself.
         let view: *mut AnyObject = msg_send![w, contentView];
         if view.is_null() {
             return 0.0;

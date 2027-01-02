@@ -7,6 +7,8 @@ use windows_core::{Interface, BOOL, PWSTR};
 /// Row and separator heights, matching .cm in toolbar.html.
 const ROW: f64 = 30.0;
 const LINE: f64 = 9.0;
+/// Butterfly's own "Inspect element" entry, used when the engine leaves that entry out.
+const INSPECT: i32 = -1001;
 
 /// The menu that is waiting for a pick.
 struct Open {
@@ -62,6 +64,7 @@ unsafe fn read(list: &ICoreWebView2ContextMenuItemCollection) -> windows_core::R
     let mut count = 0;
     list.Count(&mut count)?;
     let mut out = Vec::new();
+    let mut has_inspect = false;
     for i in 0..count {
         let item = list.GetValueAtIndex(i)?;
         let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
@@ -70,16 +73,27 @@ unsafe fn read(list: &ICoreWebView2ContextMenuItemCollection) -> windows_core::R
             out.push(Value::Null);
             continue;
         }
-        let (mut label, mut keys) = (PWSTR::null(), PWSTR::null());
+        let (mut label, mut keys, mut name) = (PWSTR::null(), PWSTR::null(), PWSTR::null());
         item.Label(&mut label)?;
         item.ShortcutKeyDescription(&mut keys)?;
+        item.Name(&mut name)?;
+        let name = webview2_com::take_pwstr(name);
+        let mut label = webview2_com::take_pwstr(label);
+        if name == "inspect" {
+            has_inspect = true;
+            label = "Inspect element".into();
+        }
         let mut id = 0;
         item.CommandId(&mut id)?;
         let (mut on, mut checked) = (BOOL::default(), BOOL::default());
         item.IsEnabled(&mut on)?;
         item.IsChecked(&mut checked)?;
         let sub = if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU { read(&item.Children()?)? } else { Vec::new() };
-        out.push(serde_json::json!([webview2_com::take_pwstr(label), webview2_com::take_pwstr(keys), id, on.as_bool(), checked.as_bool(), sub]));
+        out.push(serde_json::json!([label, webview2_com::take_pwstr(keys), id, on.as_bool(), checked.as_bool(), sub]));
+    }
+    if !out.is_empty() && !has_inspect {
+        out.push(Value::Null);
+        out.push(serde_json::json!(["Inspect element", "", INSPECT, true, false, []]));
     }
     Ok(out)
 }
@@ -138,10 +152,11 @@ pub fn from_toolbar() -> bool {
 /// Says what the caller has to do for this pick. None if the engine carries it out itself.
 pub fn choose(seq: u32, command: &str) -> Option<CtxAct> {
     let id = command.parse::<i32>().ok()?;
-    if !OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.seq == seq)) {
-        return None;
+    let print = OPEN.with(|o| o.borrow().as_ref().filter(|open| open.seq == seq).map(|open| open.print == Some(id)))?;
+    if id == INSPECT {
+        finish(None);
+        return Some(CtxAct::Devtools);
     }
-    let print = OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.print == Some(id)));
     // Telling the engine nothing was picked stops its own print window.
     finish((!print).then_some(id));
     print.then_some(CtxAct::Print)

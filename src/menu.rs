@@ -72,7 +72,7 @@ pub fn choose(seq: u32, command: &str) -> Option<CtxAct> {
     Some(match command {
         "back" | "forward" | "reload" | "mark" => CtxAct::Command(command.to_string()),
         "selectall" => CtxAct::SelectAll,
-        "devtools" => CtxAct::Devtools,
+        "devtools" | "inspect" => CtxAct::Devtools,
         "openlink" => CtxAct::Open(open.link),
         "copylink" => CtxAct::CopyLink(open.link),
         _ => CtxAct::Nothing,
