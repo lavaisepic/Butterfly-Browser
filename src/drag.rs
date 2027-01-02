@@ -213,6 +213,46 @@ fn float(d: &mut Drag, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>,
     d.floating = true;
 }
 
+/// Pulls a tab out into a new window on systems without live window dragging.
+/// The tab keeps its address, title, group and page state. The new window opens near the old one.
+#[cfg(not(windows))]
+pub fn detach(tab: u32, at: usize, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) {
+    // A lone tab already has its own window, so dragging it moves the window instead.
+    if wins[at].tabs.len() <= 1 {
+        let _ = wins[at].window.drag_window();
+        return;
+    }
+    let Some(i) = wins[at].tabs.iter().position(|t| t.id == tab) else { return };
+    let mut new = match Win::new(target, proxy, *next_id, cfg) {
+        Ok(new) => new,
+        Err(e) => return eprintln!("could not open window: {e}"),
+    };
+    *next_id += 1;
+    let key = new.key;
+    let size = wins[at].window.inner_size();
+    if size.width > 0 && size.height > 0 {
+        new.window.set_inner_size(size);
+    }
+    if let Ok(p) = wins[at].window.outer_position() {
+        new.window.set_outer_position(dpi::PhysicalPosition::new(p.x + 32, p.y + 32));
+    }
+    let moved = wins[at].tabs.remove(i);
+    wins[at].views.retain(|v| v.0 != tab);
+    if i < wins[at].active || wins[at].active == wins[at].tabs.len() {
+        wins[at].active = wins[at].active.saturating_sub(1);
+    }
+    let (old_key, old_active) = (wins[at].key, wins[at].active);
+    new.tabs.push(moved);
+    new.active = 0;
+    wins.push(new);
+    // Show the moved tab in its new window, and the next tab in the old one.
+    let _ = proxy.send_event(Msg::From(key, Box::new(Msg::Command("sel:0".into()))));
+    let _ = proxy.send_event(Msg::From(old_key, Box::new(Msg::Command(format!("sel:{old_active}")))));
+    if let Some(w) = wins.iter().find(|w| w.key == key) {
+        w.window.set_focus();
+    }
+}
+
 /// Called when the toolbar reports a tab pulled off its strip.
 pub fn start(tab: u32, win: u32, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) -> Option<Drag> {
     let (x, y, _) = mouse()?;

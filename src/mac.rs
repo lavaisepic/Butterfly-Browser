@@ -193,6 +193,9 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
         &P::fullscreen(None),
     ])?;
     let history = Submenu::with_items("History", true, &[
+        &item("hback", "Back", Some((Modifiers::SUPER, Code::BracketLeft))),
+        &item("hforward", "Forward", Some((Modifiers::SUPER, Code::BracketRight))),
+        &P::separator(),
         &item("h", "Show All History", Some((Modifiers::SUPER, Code::KeyY))),
         &item("j", "Downloads", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyJ))),
         &P::separator(),
@@ -201,6 +204,7 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
     let bookmarks = Submenu::with_items("Bookmarks", true, &[
         &item("d", "Bookmark This Page", Some((Modifiers::SUPER, Code::KeyD))),
         &item("markall", "Bookmark All Tabs", None),
+        &item("vpinpage", "Pin This Page to Sidebar", None),
         &P::separator(),
         &item("bookbar", "Show Bookmarks Bar", None),
     ])?;
@@ -211,22 +215,49 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
         &item("dupe", "Duplicate Tab", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyD))),
         &item("copyaddr", "Copy Address", None),
         &P::separator(),
+        &item("moveleft", "Move Tab Left", None),
+        &item("moveright", "Move Tab Right", None),
+        &P::separator(),
         &item("closeothers", "Close Other Tabs", None),
         &item("closeabove", "Close Tabs Above", None),
         &item("closebelow", "Close Tabs Below", None),
+    ])?;
+    let resize = Submenu::with_items("Move & Resize", true, &[
+        &item("winleft", "Left Half", None),
+        &item("winright", "Right Half", None),
+        &item("wintop", "Top Half", None),
+        &item("winbottom", "Bottom Half", None),
+        &P::separator(),
+        &item("rsfill", "Fill", None),
+        &item("rscenter", "Center", None),
+    ])?;
+    let tile = Submenu::with_items("Full Screen Tile", true, &[
+        &item("tileleft", "Tile Left", None),
+        &item("tileright", "Tile Right", None),
     ])?;
     let window = Submenu::with_items("Window", true, &[
         &P::minimize(None),
         &P::maximize(None),
         &P::separator(),
+        &item("winfill", "Fill", None),
+        &item("wincenter", "Center", None),
+        &resize,
+        &tile,
+        &P::separator(),
+        &item("ontop", "Keep Window on Top", None),
+        &P::separator(),
         &P::bring_all_to_front(None),
     ])?;
     let help = Submenu::with_items("Help", true, &[
         &item("shortcuts", "Keyboard Shortcuts", None),
+        &item("releasenotes", "What's New", None),
         &item("feedback", "Send Feedback…", None),
         &item("github", "Butterfly on GitHub", None),
     ])?;
     let menu = Menu::with_items(&[&app, &file, &edit, &view, &history, &bookmarks, &tabs, &window, &help])?;
     menu.init_for_nsapp();
+    // Makes macOS add its own window list to the Window menu, and the search box to Help.
+    window.set_as_windows_menu_for_nsapp();
+    help.set_as_help_menu_for_nsapp();
     Ok(menu)
 }

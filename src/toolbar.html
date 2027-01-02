@@ -188,8 +188,27 @@
   .vtabs #tabs .add::after { content:"New tab"; }
   .vtabs nav { height:52px; margin-left:var(--sw,220px); padding:0 144px 0 8px; }
   .vtabs nav input { height:36px; border-radius:10px; }
-  .vtabs #bar { margin-left:var(--sw,220px); }
+  .vtabs #bar { display:none; }
   .vtabs #tabs .win { position:fixed; top:10px; right:0; }
+  /* Side tabs: the bookmarks bar moves into the sidebar. Pinned sites show as tiles. */
+  #vmarks { display:none; }
+  .vtabs #vmarks:not([hidden]) { display:flex; flex:none; flex-direction:column; gap:4px; width:100%; margin-bottom:4px; padding-bottom:8px; border-bottom:1px solid color-mix(in srgb,var(--ink) 12%,transparent); }
+  .vtiles { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-bottom:4px; }
+  .vtile { position:relative; display:flex; }
+  .vtile .vgo { display:flex; flex:1; min-width:0; align-items:center; justify-content:center; height:54px; padding:0; border-radius:14px; background:color-mix(in srgb,var(--ink) 8%,transparent); }
+  .vtile .vgo:hover { background:color-mix(in srgb,var(--ink) 14%,transparent); }
+  .vtile img { width:26px; height:26px; border-radius:6px; }
+  .vtile .vunpin { position:absolute; top:3px; right:3px; width:18px; min-width:18px; height:18px; padding:0; border-radius:9px; opacity:0; background:var(--card); }
+  .vtile:hover .vunpin { opacity:1; }
+  .vunpin svg, .vmark .vpin svg { width:12px; height:12px; }
+  .vmark { display:flex; align-items:center; gap:2px; }
+  .vmark .vgo { display:flex; flex:1; min-width:0; align-items:center; gap:8px; height:30px; padding:0 8px; border-radius:8px; text-align:left; }
+  .vmark .vgo:hover { background:var(--hover); }
+  .vmark img { width:16px; height:16px; flex:none; border-radius:4px; }
+  .vmark .vgo span { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .vmark .vpin { width:22px; min-width:22px; height:22px; padding:0; opacity:0; }
+  .vmark:hover .vpin { opacity:1; }
+  .vmark .vpin.on { opacity:1; color:var(--accent); }
   .vtabs #tabs .win button { height:32px; }
   .mac #tabs { padding-left:78px; }
   .mac .win { display:none; }
@@ -209,7 +228,7 @@
   /* Saved passwords need Windows. */
   .nopw [data-sub="pass"], .nopw [data-c="savepdf"] { display:none; }
 </style>
-<div id="tabs"></div>
+<div id="tabs"><div id="vmarks" hidden></div></div>
 <nav>
   <button id="back" title="Back" onclick="send('back')" data-i="back" disabled></button>
   <button id="forward" title="Forward" onclick="send('forward')" data-i="forward" disabled></button>
@@ -231,7 +250,7 @@
 </section><div class="foot"><button class="row" data-c="show:settings"><b data-i="gear">Settings</b></button><button class="row" data-sub="help"><b data-i="help">Help</b><small>›</small></button><button class="row" data-c="exit"><b data-i="power">Exit</b></button></div></div></div>
 <div class="sub" id="s-pass" hidden><section><button class="row" data-c="show:passwords"><b data-i="key">Manage passwords</b></button><button class="row" data-c="pwfill"><b data-i="key">Fill password on this page</b></button></section></div>
 <div class="sub" id="s-hist" hidden><section><button class="row" data-c="show:history"><b data-i="history">Show all history</b><small>Ctrl+H</small></button><div id="recent"></div></section></div>
-<div class="sub" id="s-marks" hidden><section><button class="row" data-c="mark"><b data-i="star">Bookmark this tab</b><small>Ctrl+D</small></button><div id="marks"></div></section></div>
+<div class="sub" id="s-marks" hidden><section><button class="row" data-c="mark"><b data-i="star">Bookmark this tab</b><small>Ctrl+D</small></button><button class="row" id="pinhere"><b data-i="pin">Pin this page to sidebar</b></button><div id="marks"></div></section></div>
 <div class="sub" id="s-groups" hidden><section><p>Add this tab to a group</p><button class="row" data-c="group:0"><b><em data-g="0"></em>No group</b></button><button class="row" data-c="group:1"><b><em data-g="1"></em>Orange</b></button><button class="row" data-c="group:2"><b><em data-g="2"></em>Blue</b></button><button class="row" data-c="group:3"><b><em data-g="3"></em>Green</b></button><button class="row" data-c="group:4"><b><em data-g="4"></em>Purple</b></button><div id="grouped"></div></section></div>
 <div class="sub" id="s-ext" hidden><section><button class="row" data-c="show:extensions"><b data-i="puzzle">Manage extensions</b></button><button class="row" data-c="extensions"><b data-i="window">Open extensions folder</b></button></section></div>
 <div class="sub" id="s-find" hidden><section><input id="find" placeholder="Find on page, then press Enter"></section></div>
@@ -296,6 +315,7 @@
   shut_.onclick = () => { closeFind(); send('findend'); };
   $('find').onkeydown = e => { if (e.key === 'Enter') send('find:' + e.target.value); };
   $('star').onclick = () => { const i = marks.findIndex(m => m[1] === here); send(i < 0 ? 'mark' : 'unmark:' + i); };
+  $('pinhere').onclick = () => send('vpinpage');
   if (window.PAGE) { document.documentElement.classList.add('settings'); $('page').hidden = false; $('p-' + PAGE).hidden = false; }
   if (window.POPUP) document.documentElement.classList.add('popup');
   else if (!window.PAGE && navigator.platform.startsWith('Mac')) document.documentElement.classList.add('mac');
@@ -352,6 +372,48 @@
     send('closemenu');
   };
   const blank = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="gray" stroke-width="1.5"/></svg>');
+  // Side tabs: bookmarks live in the sidebar. Pinned ones show as tiles at the top.
+  function drawVmarks(cfg) {
+    const host = $('vmarks'), pins = Array.isArray(cfg.vpins) ? cfg.vpins : [];
+    const pinned = pins.map(u => marks.find(m => m[1] === u)).filter(Boolean);
+    const rest = marks.filter(m => !pins.includes(m[1]));
+    const show = window.V && (cfg.bookbar === 'on' || pinned.length > 0);
+    host.hidden = !show;
+    if (!show) { host.replaceChildren(); return; }
+    const fav = u => { try { return new URL('/favicon.ico', u).href; } catch { return blank; } };
+    const img = u => {
+      const i = document.createElement('img');
+      i.alt = ''; i.draggable = false; i.src = fav(u);
+      i.onerror = () => { i.onerror = null; i.src = blank; };
+      return i;
+    };
+    const go = (u, label) => {
+      const b = document.createElement('button');
+      b.className = 'vgo'; b.title = u; b.append(img(u));
+      if (label != null) { const s = document.createElement('span'); s.textContent = label; b.append(s); }
+      b.onclick = () => send('go:' + u);
+      return b;
+    };
+    const nodes = [];
+    if (pinned.length) {
+      const tiles = document.createElement('div');
+      tiles.className = 'vtiles';
+      for (const [t, u] of pinned) {
+        const tile = document.createElement('div');
+        tile.className = 'vtile';
+        tile.append(go(u, null), iconise(button('', 'Unpin from sidebar', 'vpin:' + u, 'vunpin'), 'x'));
+        tiles.append(tile);
+      }
+      nodes.push(tiles);
+    }
+    if (cfg.bookbar === 'on') for (const [t, u] of rest) {
+      const row = document.createElement('div');
+      row.className = 'vmark';
+      row.append(go(u, t || u), iconise(button('', 'Pin to sidebar', 'vpin:' + u, 'vpin'), 'pin'));
+      nodes.push(row);
+    }
+    host.replaceChildren(...nodes);
+  }
   window.render = (titles, active, url, cfg, open, section) => {
     const root = document.documentElement.style;
     root.colorScheme = cfg.theme || 'light dark';
@@ -377,9 +439,10 @@
     zoom = Number(cfg.zoom) || 1;
     marks = cfg.marks || [];
     lang = cfg.lang || '';
-    $('bar').hidden = cfg.bookbar !== 'on';
     window.V = !window.POPUP && !window.PAGE && cfg.vtabs === 'on';
     document.documentElement.classList.toggle('vtabs', window.V);
+    $('bar').hidden = cfg.bookbar !== 'on' || window.V;
+    drawVmarks(cfg);
     // Vertical tab settings: width, tab size, icons, close buttons and where New tab sits.
     root.setProperty('--sw', Math.min(420, Math.max(140, parseInt(cfg.vtabsw, 10) || 220)) + 'px');
     root.setProperty('--vh', ({ small: '30px', large: '44px' })[cfg.vtabsize] || '36px');
@@ -398,11 +461,19 @@
     $('level').textContent = Math.round(zoom * 100) + '%';
     past = cfg.history || [];
     drawHistory();
+    const pins = Array.isArray(cfg.vpins) ? cfg.vpins : [];
+    const pinhere = $('pinhere');
+    const webhere = /^https?:/.test(here) || /^file:/.test(here);
+    pinhere.hidden = !webhere;
+    pinhere.disabled = !webhere;
+    pinhere.querySelector('b').lastChild.textContent = pins.includes(here) ? 'Unpin this page from sidebar' : 'Pin this page to sidebar';
     document.getElementById('marks').replaceChildren(...(cfg.marks || []).map(([t, u], i) => {
       const row = document.createElement('div');
       row.className = 'mark';
       const go = button(t, u, 'go:' + u, '');
-      row.append(go, button('×', 'Remove', 'unmark:' + i, ''));
+      const on = pins.includes(u);
+      const pin = iconise(button('', on ? 'Unpin from sidebar' : 'Pin to sidebar', 'vpin:' + u, on ? 'on' : ''), on ? 'unpin' : 'pin');
+      row.append(go, pin, button('×', 'Remove', 'unmark:' + i, ''));
       return row;
     }));
     const link = (t, u) => { const row = document.createElement('div'); row.className = 'mark'; row.append(button(t, u, 'go:' + u, '')); return row; };
@@ -444,7 +515,7 @@
         els.set(String(id), el);
       }
       // Keep the strip in the same order as the tabs.
-      let want = last ? last.nextSibling : strip.firstChild;
+      let want = last ? last.nextSibling : $('vmarks').nextSibling;
       while (want?.classList.contains('gone')) want = want.nextSibling;
       if (el !== want) strip.insertBefore(el, want);
       last = el;

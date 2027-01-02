@@ -1,44 +1,42 @@
-## Butterfly 1.1.0
+## Butterfly 1.2.0
 
-A fuller macOS menu bar, a vertical tab sidebar you can shape, and no password or autofill items on macOS.
+Drag tabs out of their window on macOS and Linux, pin sites in the vertical tab sidebar, and a fuller macOS menu bar.
 
 ### Downloads
 
-- **Windows:** [ButterflySetup.exe](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.1.0/ButterflySetup.exe) — run it to install. No admin rights needed.
-- **macOS (Intel and Apple silicon):** [Butterfly-Mac.zip](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.1.0/Butterfly-Mac.zip) — one universal app.
-- **Linux:** [Butterfly-Linux.tar.gz](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.1.0/Butterfly-Linux.tar.gz) — unpack it and run `butterfly`.
+- **Windows:** [ButterflySetup.exe](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.2.0/ButterflySetup.exe) — run it to install. No admin rights needed.
+- **macOS (Intel and Apple silicon):** [Butterfly-Mac.zip](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.2.0/Butterfly-Mac.zip) — one universal app.
+- **Linux:** [Butterfly-Linux.tar.gz](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.2.0/Butterfly-Linux.tar.gz) — unpack it and run `butterfly`.
 
 ### What's new
 
-**macOS menu bar: more of what other browsers have**
-- **Butterfly:** About Butterfly, Check for Updates…, What's New…, Settings… (Cmd+,), Welcome…, Services, Hide Butterfly, Hide Others, Show All, Quit Butterfly.
-- **File:** New Window, New Tab, New Private Window, Reopen Closed Tab, Open Address…, Close Tab, Close Window, Print….
-- **Edit:** Undo, Redo, Cut, Copy, Paste, Select All, Find on Page…, Find Next, Find Previous.
-- **View:** Show Tabs in Sidebar, Back, Forward, Reload Page, Home, Zoom In, Zoom Out, Actual Size, Web Inspector, JavaScript Console, Inspect Element, Enter Full Screen.
-- **History:** Show All History, Downloads, Clear History….
-- **Bookmarks:** Bookmark This Page, Bookmark All Tabs, Show Bookmarks Bar.
-- **Tabs:** Next Tab, Previous Tab, Duplicate Tab, Copy Address, Close Other Tabs, Close Tabs Above, Close Tabs Below.
-- **Window:** Minimize, Zoom, Bring All to Front.
-- **Help:** Keyboard Shortcuts, Send Feedback…, Butterfly on GitHub.
-- These new commands work on Windows too, from the Butterfly menu where they fit.
+**Drag tabs out on every system**
+- Pull a tab off its strip on macOS and Linux, and it opens in a new window. It keeps its address, title and group.
+- A window with one tab moves when you drag that tab.
+- Windows keeps its live drag: the tab follows the mouse and can join another window.
 
-**Vertical tabs: fixed scroll bar and more settings**
-- Dragging the sidebar scroll bar now scrolls the tabs. It no longer moves the window.
-- The scroll bar is thin and blends in. It shows only when there are many tabs.
-- New settings in Settings → Appearance → Vertical tabs:
-  - **Sidebar width:** Narrow, Normal, Wide or Extra wide.
-  - **Tab size:** Small, Normal or Large.
-  - **Show site icons.**
-  - **Always show close buttons.**
-  - **New tab button at the top.**
-- The active side tab has a clearer outline, and tabs fade their background on hover.
+**Vertical tabs: bookmarks bar in the sidebar and pinned sites**
+- With tabs in the sidebar and the bookmarks bar on, the bookmarks bar moves into the sidebar.
+- Pinned sites show as square tiles at the top of the sidebar, like the image you sent.
+- Pin or unpin a site:
+  - Hover a bookmark in the sidebar and press the pin button.
+  - Open the Bookmarks menu (menu → Bookmarks) and press Pin on a bookmark.
+  - On macOS: Bookmarks → Pin This Page to Sidebar.
+- Hover a pinned tile and press × to unpin it.
+- Removing a bookmark also unpins it.
 
-**macOS: nothing about password saving or autofill**
-- The Passwords and autofill items, the save-password prompt, the saved-password list and the autofill script are now off on macOS. They stay on Windows only.
-- The macOS Settings page no longer has an Autofill pane.
+**macOS menu bar: more options**
+- **Window:** Minimize, Zoom, Fill, Center, Move & Resize (Left, Right, Top and Bottom half, Fill, Center), Full Screen Tile (Left, Right), Keep Window on Top, Bring All to Front, and the list of open windows from macOS.
+- **History:** Back, Forward, Show All History, Downloads, Clear History….
+- **Tabs:** Move Tab Left, Move Tab Right.
+- **File:** Close Window and Print… are easier to reach; Close Other Tabs stays in Tabs.
+- **Bookmarks:** Pin This Page to Sidebar.
+- **Help:** What's New, plus the macOS Help search field.
+- The Window menu is now a real macOS Window menu, so open windows appear at the bottom.
+- The Help menu is now a real macOS Help menu, so its search field works.
 
 ### Updating
 
-If you have 1.0.8 or older, Butterfly checks GitHub when it opens and will offer this update. You can also press Check for updates in Settings → About Butterfly, or install the file above.
+If you have 1.1.0 or older, Butterfly checks GitHub when it opens and will offer this update. You can also press Check for updates in Settings → About Butterfly, or install the file above.
 
 **Full list of changes:** https://github.com/lavaisepic/Butterfly-Browser/commits/main

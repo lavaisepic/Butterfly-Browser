@@ -57,7 +57,7 @@ fn head() -> f64 {
     if side() > 0.0 { 52.0 } else { BAR }
 }
 fn bar() -> f64 {
-    if BOOKBAR.load(Ordering::Relaxed) { head() + 32.0 } else { head() }
+    if BOOKBAR.load(Ordering::Relaxed) && side() == 0.0 { head() + 32.0 } else { head() }
 }
 /// Width of the menu window: the menu plus room for a submenu on its left.
 const MENU: f64 = 632.0;
@@ -521,6 +521,34 @@ fn set_full(window: &Window, on: bool) {
             window.set_maximized(true);
         }
     }
+}
+
+/// Puts the window on a part of its screen: full, half, or the middle.
+fn place_window(window: &Window, how: &str) {
+    let Some(monitor) = window.current_monitor() else { return };
+    let (mp, ms) = (monitor.position(), monitor.size());
+    let outer = window.outer_size();
+    let inner = window.inner_size();
+    // The frame stays outside the inner size, so take it off the target size.
+    let fw = outer.width.saturating_sub(inner.width);
+    let fh = outer.height.saturating_sub(inner.height);
+    let (x, y, w, h) = match how {
+        "winfill" => (mp.x, mp.y, ms.width.saturating_sub(fw), ms.height.saturating_sub(fh)),
+        "wincenter" => (mp.x + (ms.width.saturating_sub(outer.width) / 2) as i32, mp.y + (ms.height.saturating_sub(outer.height) / 2) as i32, inner.width, inner.height),
+        "winleft" => (mp.x, mp.y, (ms.width / 2).saturating_sub(fw), ms.height.saturating_sub(fh)),
+        "winright" => (mp.x + (ms.width / 2) as i32, mp.y, (ms.width / 2).saturating_sub(fw), ms.height.saturating_sub(fh)),
+        "wintop" => (mp.x, mp.y, ms.width.saturating_sub(fw), (ms.height / 2).saturating_sub(fh)),
+        "winbottom" => (mp.x, mp.y + (ms.height / 2) as i32, ms.width.saturating_sub(fw), (ms.height / 2).saturating_sub(fh)),
+        _ => return,
+    };
+    if window.fullscreen().is_some() {
+        window.set_fullscreen(None);
+    }
+    if window.is_maximized() {
+        window.set_maximized(false);
+    }
+    window.set_inner_size(dpi::PhysicalSize::new(w.max(240), h.max(160)));
+    window.set_outer_position(dpi::PhysicalPosition::new(x, y));
 }
 
 fn site_muted(url: &str, cfg: &Value) -> bool {
@@ -2635,9 +2663,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(tab) = command.strip_prefix("detach:").and_then(|i| i.parse().ok()) {
             if dragging.is_none() && wins[at].tabs.iter().any(|t| t.id == tab) {
-                let key = wins[at].key;
-                dragging = drag::start(tab, key, &mut wins, target, &proxy, &mut next_id, &cfg);
-                *control_flow = ControlFlow::Poll;
+                #[cfg(windows)]
+                {
+                    let key = wins[at].key;
+                    dragging = drag::start(tab, key, &mut wins, target, &proxy, &mut next_id, &cfg);
+                    *control_flow = ControlFlow::Poll;
+                }
+                // Mac and Linux give the tab a window of its own right away.
+                #[cfg(not(windows))]
+                drag::detach(tab, at, &mut wins, target, &proxy, &mut next_id, &cfg);
             }
             return;
         }
@@ -2691,6 +2725,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         String::new()
                     }
                     "closeothers" | "closeabove" | "closebelow" | "dupe" | "copyaddr" | "markall" | "vtabs" | "findnext" | "findprev" => k.clone(),
+                    "hback" => "back".to_string(),
+                    "hforward" => "forward".to_string(),
+                    "tileleft" => "winleft".to_string(),
+                    "tileright" => "winright".to_string(),
+                    "rsfill" | "winfill" => "winfill".to_string(),
+                    "rscenter" | "wincenter" => "wincenter".to_string(),
+                    "winleft" | "winright" | "wintop" | "winbottom" | "ontop" | "vpinpage" => k.clone(),
+                    "moveleft" => if active > 0 { format!("move:{active},{}", active - 1) } else { String::new() },
+                    "moveright" => if active + 1 < n { format!("move:{active},{}", active + 1) } else { String::new() },
+                    "releasenotes" => "open:https://github.com/lavaisepic/Butterfly-Browser/releases".to_string(),
                     "inspect" | "jsconsole" | "inspectel" => "devtools".to_string(),
                     "clearhistory" => "clear:h:0".to_string(),
                     "welcome" => "show:welcome".to_string(),
@@ -2727,7 +2771,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Settings, bookmarks and downloads show in every window.
         let shared = match &event {
-            Event::UserEvent(Msg::Command(c)) if c.starts_with("set:") || c.starts_with("mark") || c.starts_with("unmark") => Some(true),
+            Event::UserEvent(Msg::Command(c)) if c.starts_with("set:") || c.starts_with("mark") || c.starts_with("unmark") || c.starts_with("vpin") => Some(true),
             Event::UserEvent(Msg::Progress(..) | Msg::Extensions(_)) => Some(false),
             Event::UserEvent(Msg::Command(c)) if c.starts_with("extpin:") => Some(false),
             Event::UserEvent(Msg::Command(c)) if c == "sitemute" || c.starts_with("sound:") => Some(false),
@@ -2904,6 +2948,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         full = !full;
                         set_full(&window, full);
                         (menu, arrange, redraw) = (false, true, true);
+                    }
+                    "winfill" | "wincenter" | "winleft" | "winright" | "wintop" | "winbottom" => {
+                        place_window(&window, name);
+                        arrange = true;
+                    }
+                    "ontop" => window.set_always_on_top(!window.is_always_on_top()),
+                    "vpinpage" | "vpin" => {
+                        cfg = load_cfg();
+                        let url = if name == "vpinpage" { tabs[active].url.clone() } else { arg.to_string() };
+                        if is_web(&url) && internal(&url).is_none() {
+                            let mut marks = cfg["marks"].as_array().cloned().unwrap_or_default();
+                            if !marks.iter().any(|m| m[1] == url.as_str()) && url == tabs[active].url && !tabs[active].title.is_empty() {
+                                marks.push(serde_json::json!([tabs[active].title, url]));
+                                cfg["marks"] = marks.into();
+                            }
+                            if cfg["marks"].as_array().is_some_and(|m| m.iter().any(|x| x[1] == url.as_str())) {
+                                let mut pins = cfg["vpins"].as_array().cloned().unwrap_or_default();
+                                let before = pins.len();
+                                pins.retain(|p| *p != url.as_str());
+                                if pins.len() == before {
+                                    pins.push(url.as_str().into());
+                                }
+                                cfg["vpins"] = pins.into();
+                            }
+                        }
+                        store(&cfg);
+                        redraw = true;
                     }
                     "find" => {
                         menu = false;
@@ -3155,7 +3226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "reset" => {
                         cfg = load_cfg();
                         if let Some(all) = cfg.as_object_mut() {
-                            all.retain(|k, _| ["marks", "history", "downloads", "extfolders", "extoff", "extpins"].contains(&k.as_str()));
+                            all.retain(|k, _| ["marks", "vpins", "history", "downloads", "extfolders", "extoff", "extpins"].contains(&k.as_str()));
                         }
                         store(&cfg);
                         BOOKBAR.store(false, Ordering::Relaxed);
@@ -3479,7 +3550,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let mut marks = cfg["marks"].as_array().cloned().unwrap_or_default();
                             if name == "unmark" {
                                 if let Some(i) = arg.parse().ok().filter(|i| *i < marks.len()) {
-                                    marks.remove(i);
+                                    let gone = marks.remove(i);
+                                    if let Some(url) = gone[1].as_str() {
+                                        let mut pins = cfg["vpins"].as_array().cloned().unwrap_or_default();
+                                        pins.retain(|p| *p != url);
+                                        cfg["vpins"] = pins.into();
+                                    }
                                 }
                             } else if !tabs[active].url.is_empty() && internal(&tabs[active].url).is_none() && !marks.iter().any(|m| m[1] == tabs[active].url.as_str()) {
                                 marks.push(serde_json::json!([tabs[active].title, tabs[active].url]));
@@ -3497,6 +3573,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 result = toolbar.evaluate_script(&format!("suggest({},{})", serde_json::json!(typed), serde_json::json!(list)));
             }
             Event::UserEvent(Msg::Refresh(layout_too)) => {
+                cfg = load_cfg();
                 (redraw, arrange) = (true, layout_too);
                 #[cfg(windows)]
                 if layout_too {
