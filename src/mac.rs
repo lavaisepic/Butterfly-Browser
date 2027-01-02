@@ -82,6 +82,17 @@ pub fn set_muted(view: &WebView, on: bool) {
     }
 }
 
+/// Shows the menu window without taking the keyboard from the window it belongs to.
+pub fn show_popup(window: &Window) {
+    let w: *mut AnyObject = window.ns_window().cast();
+    if w.is_null() {
+        return;
+    }
+    unsafe {
+        let _: () = msg_send![w, orderFront: std::ptr::null_mut::<AnyObject>()];
+    }
+}
+
 /// Puts a page under the toolbar, so suggestions can hang over it.
 pub fn lower(view: &WebView) {
     let v = view.webview();

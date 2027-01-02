@@ -191,6 +191,8 @@ enum Msg {
     History,
     /// The new page has had time to paint, so the one under it can go.
     Settle,
+    /// Time to check whether a menu's window lost the keyboard to another window.
+    Away,
     /// A right-click menu is waiting to be drawn.
     Context(u32),
     /// One of Butterfly's own prompts is waiting.
@@ -1155,14 +1157,64 @@ fn menu_window(window: &Window, target: &tao::event_loop::EventLoopWindowTarget<
         use tao::platform::macos::{WindowBuilderExtMacOS, WindowExtMacOS};
         builder.with_parent_window(window.ns_window()).with_has_shadow(false)
     };
+    #[cfg(windows)]
+    let builder = builder.with_focused(false);
     let pop = builder.build(target).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        // The menu never takes the keyboard from its window, even when it is clicked.
+        use tao::platform::windows::WindowExtWindows;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE};
+        unsafe {
+            let hwnd = HWND(pop.hwnd() as _);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+        }
+    }
     place(window, &pop, None);
-    let view = ui(proxy, "window.POPUP=true", include_str!("toolbar.html")).with_transparent(true).build(&pop).map_err(|e| e.to_string())?;
+    let view = ui(proxy, "window.POPUP=true", include_str!("toolbar.html"));
+    // A click on the menu works even while its window is not the one with the keyboard.
+    #[cfg(target_os = "macos")]
+    let view = view.with_accept_first_mouse(true);
+    let view = view.with_transparent(true).build(&pop).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if let Err(e) = recover(&view, proxy).and_then(|_| quiet(&view, false)) {
         eprintln!("the menu is not fully set up: {e}");
     }
     Ok((view, pop))
+}
+
+/// Shows the menu window without taking the keyboard from the window it belongs to.
+fn show_popup(pop: &Window) {
+    #[cfg(target_os = "macos")]
+    mac::show_popup(pop);
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        unsafe {
+            let _ = ShowWindow(HWND(pop.hwnd() as _), SW_SHOWNOACTIVATE);
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pop.set_visible(true);
+}
+
+/// Hides the menu window.
+fn hide_popup(pop: &Window) {
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        unsafe {
+            let _ = ShowWindow(HWND(pop.hwnd() as _), SW_HIDE);
+        }
+    }
+    #[cfg(not(windows))]
+    pop.set_visible(false);
 }
 
 /// Keeps the menu under the three dots, or the site panel (`left`) under the start of the address bar.
@@ -3688,6 +3740,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (menu, arrange, redraw) = (true, true, true);
             }
             Event::UserEvent(Msg::Settle) => arrange = true,
+            // The menu closes when its window has really lost the keyboard to another window.
+            Event::UserEvent(Msg::Away) => {
+                if menu && !window.is_focused() && !popup.as_ref().is_some_and(|p| p.1.is_focused()) {
+                    (menu, arrange, redraw) = (false, true, true);
+                }
+            }
             #[cfg(windows)]
             Event::UserEvent(Msg::Context(seq)) => {
                 if context::claim(seq, key, src == key) {
@@ -3935,6 +3993,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     result = page.focus();
                 }
             }
+            // A click on the menu's own window can take the keyboard for a moment, so check again shortly.
+            Event::WindowEvent { window_id, event: WindowEvent::Focused(false), .. } if window_id == window.id() && menu => {
+                let later = Tx { proxy: proxy.proxy.clone(), from: key };
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    let _ = later.send_event(Msg::Away);
+                });
+            }
             Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } if window_id == window.id() => arrange = true,
             Event::WindowEvent { window_id, event: WindowEvent::Moved(_), .. } if window_id == window.id() && menu => (menu, arrange) = (false, true),
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => (menu, arrange) = (false, true),
@@ -4086,16 +4152,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let left = if text(&cfg, "homebtn", "on") == "off" { 106.0 } else { 142.0 };
                         place(&window, pop, matches!(section.as_str(), "site" | "add" | "ask").then_some(left));
                     }
-                    pop.set_visible(true);
-                    if section != "pw" {
-                        result = result.and(view.focus());
-                    } else if let Some((_, p)) = views.last() {
-                        // Leave the cursor in the login field.
-                        window.set_focus();
-                        result = result.and(p.focus());
+                    if cfg!(any(windows, target_os = "macos")) {
+                        show_popup(pop);
+                        // The menu only needs the mouse. The keyboard stays with the window it belongs to.
+                        if section == "pw" {
+                            // Leave the cursor in the login field.
+                            window.set_focus();
+                            if let Some((_, p)) = views.last() {
+                                result = result.and(p.focus());
+                            }
+                        } else if !window.is_focused() {
+                            window.set_focus();
+                        }
+                    } else {
+                        pop.set_visible(true);
+                        if section != "pw" {
+                            result = result.and(view.focus());
+                        } else if let Some((_, p)) = views.last() {
+                            // Leave the cursor in the login field.
+                            window.set_focus();
+                            result = result.and(p.focus());
+                        }
                     }
                 } else {
-                    pop.set_visible(false);
+                    #[cfg(target_os = "macos")]
+                    let had_key = pop.is_focused();
+                    hide_popup(pop);
+                    // If the menu was clicked, the main window gets the keyboard back.
+                    #[cfg(target_os = "macos")]
+                    if had_key && !window.is_focused() {
+                        window.set_focus();
+                    }
                 }
             }
         }
