@@ -2,13 +2,13 @@
 
 <img src="assets/banner.png" alt="Butterfly Browser banner" width="100%">
 
-<img width="1100" height="750" alt="image" src="https://github.com/user-attachments/assets/89d53099-0309-40c3-8660-ecb2aaf26b73" />
-
 # Butterfly Browser
 
 ### A fast, private, lightweight browser for Windows, macOS and Linux.
 
 Built in Rust. Small download. Low memory. No bloat. No tracking.
+
+<img width="1100" height="750" alt="image" src="https://github.com/user-attachments/assets/89d53099-0309-40c3-8660-ecb2aaf26b73" />
 
 [![Version](https://img.shields.io/github/v/release/lavaisepic/Butterfly-Browser?style=for-the-badge&label=version&color=3a76e0)](https://github.com/lavaisepic/Butterfly-Browser/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/lavaisepic/Butterfly-Browser/total?style=for-the-badge&color=9b5de5)](https://github.com/lavaisepic/Butterfly-Browser/releases)
