@@ -853,12 +853,13 @@ tip.textContent=a.href.slice(0,300);document.documentElement.append(tip)},true);
 document.addEventListener('mouseleave',()=>tip.remove());
 addEventListener('pagehide',()=>tip.remove())})"#;
 
-/// True at most once a second, across all pages.
+/// True at most once every 200 ms, across all pages. It stops a page from opening many
+/// windows at once, but still lets you tap Cmd+N fast.
 fn may_open_window() -> bool {
     use std::time::Instant;
     thread_local!(static LAST: std::cell::Cell<Option<Instant>> = Default::default());
     LAST.with(|last| {
-        let ok = last.get().map_or(true, |t| t.elapsed().as_secs() >= 1);
+        let ok = last.get().map_or(true, |t| t.elapsed().as_millis() >= 200);
         if ok {
             last.set(Some(Instant::now()));
         }
@@ -2455,12 +2456,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let last = std::sync::Mutex::new(None::<std::time::Instant>);
         muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
             let key = event.id.0;
-            // A held Cmd+N repeats, and would open window after window.
+            // A held Cmd+N repeats every few milliseconds, and would open window after window.
+            // Only swallow those repeats: fast taps by hand must all count.
             if key == "n" {
                 if let Ok(mut last) = last.lock() {
-                    if last.replace(std::time::Instant::now()).is_some_and(|t| t.elapsed().as_secs() < 1) {
+                    let now = std::time::Instant::now();
+                    if last.is_some_and(|t| now.duration_since(t).as_millis() < 120) {
                         return;
                     }
+                    *last = Some(now);
                 }
             }
             let _ = menus.send_event(Msg::Menu(key));
@@ -2610,8 +2614,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Meant for the window in front. Its menu popup can be the one with the keyboard.
             #[cfg(target_os = "macos")]
             Event::UserEvent(Msg::Menu(key)) => {
-                let found = wins.iter().position(|w| w.window.is_focused() || w.popup.as_ref().is_some_and(|p| p.1.is_focused()));
-                let Some(at) = found else { return };
+                let focused = wins.iter().position(|w| w.window.is_focused() || w.popup.as_ref().is_some_and(|p| p.1.is_focused()));
+                // If no window says it has the keyboard, use the front one, so a shortcut never vanishes.
+                let Some(at) = focused.or_else(|| wins.iter().enumerate().min_by_key(|(_, w)| drag::depth(&w.window)).map(|(i, _)| i)) else { return };
                 (at, wins[at].key, Event::UserEvent(Msg::Key(key)))
             }
             _ => return,
@@ -2656,6 +2661,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match drag::Win::new(target, &proxy, next_id, &cfg) {
                 Ok(mut new) => {
                     new.tabs.push(Tab::new(next_id + 1, ""));
+                    // Bring the new window forward, so the next Cmd+N reaches it at once.
+                    new.window.set_focus();
                     let _ = proxy.send_event(Msg::From(new.key, Box::new(Msg::Command("sel:0".into()))));
                     next_id += 2;
                     wins.push(new);
