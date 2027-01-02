@@ -2,7 +2,7 @@
 
 <img src="assets/banner.png" alt="Butterfly Browser banner" width="100%">
 
-<br>
+---
 
 <img width="1100" height="750" alt="image" src="https://github.com/user-attachments/assets/89d53099-0309-40c3-8660-ecb2aaf26b73" />
 
