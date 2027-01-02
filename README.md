@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.png" alt="Butterfly Browser banner" width="100%">
+<img width="1280" height="420" alt="Butterfly Banner" src="https://github.com/user-attachments/assets/03dc20b8-308b-475b-8f2d-3e7ff60764a4" />
 
 ---
 
