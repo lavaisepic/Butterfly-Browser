@@ -113,10 +113,6 @@ fn mouse() -> Option<(i32, i32, bool)> {
         Some((at.x, at.y, GetAsyncKeyState(main.0 as i32) < 0))
     }
 }
-#[cfg(not(windows))]
-fn mouse() -> Option<(i32, i32, bool)> {
-    None
-}
 
 /// How many windows are in front of this one, to pick the top one where two overlap.
 #[cfg(windows)]
@@ -127,12 +123,38 @@ pub(super) fn depth(window: &Window) -> usize {
     let first = HWND(window.hwnd() as _);
     std::iter::successors(Some(first), |h| unsafe { GetWindow(*h, GW_HWNDPREV).ok() }).take(5000).count()
 }
-#[cfg(not(windows))]
+/// macOS lists its windows from front to back.
+#[cfg(target_os = "macos")]
+pub(super) fn depth(window: &Window) -> usize {
+    use tao::platform::macos::WindowExtMacOS;
+    let target = window.ns_window() as usize;
+    unsafe {
+        let Some(cls) = objc2::runtime::AnyClass::get(c"NSApplication") else { return 0 };
+        let app: *mut objc2::runtime::AnyObject = objc2::msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return 0;
+        }
+        let list: *mut objc2::runtime::AnyObject = objc2::msg_send![app, orderedWindows];
+        if list.is_null() {
+            return 0;
+        }
+        let count: usize = objc2::msg_send![list, count];
+        for i in 0..count {
+            let w: *mut objc2::runtime::AnyObject = objc2::msg_send![list, objectAtIndex: i];
+            if w as usize == target {
+                return i;
+            }
+        }
+        0
+    }
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn depth(_: &Window) -> usize {
     0
 }
 
-/// x inside the window if the mouse is on its tab strip, or within `slack` of it.
+/// Where along a window's strip the mouse is, or None when it is not on the strip.
+/// Top tabs use the top row (x); side tabs use the left column (y).
 fn over(window: &Window, at: (i32, i32), slack: f64) -> Option<f64> {
     if window.is_minimized() {
         return None;
@@ -140,8 +162,26 @@ fn over(window: &Window, at: (i32, i32), slack: f64) -> Option<f64> {
     let origin = window.inner_position().ok()?;
     let scale = window.scale_factor();
     let (x, y) = ((at.0 - origin.x) as f64 / scale, (at.1 - origin.y) as f64 / scale);
-    let width = window.inner_size().width as f64 / scale;
+    let size = window.inner_size();
+    let (width, height) = (size.width as f64 / scale, size.height as f64 / scale);
+    if side() > 0.0 {
+        return (x >= -slack && x <= side() + slack && y >= -slack && y <= height + slack).then_some(y);
+    }
     (x >= -slack && x <= width + slack && y >= -slack && y <= STRIP + slack).then_some(x)
+}
+
+/// Which place in a window's strip is at `pos` (x for top tabs, y for side tabs).
+fn place_in(w: &Win, pos: f64, extra: usize) -> usize {
+    let count = w.tabs.len() + extra;
+    if side() > 0.0 {
+        // Side tabs start under the traffic lights on a Mac, or at the sidebar padding.
+        let top = if cfg!(target_os = "macos") { 40.0 } else { 12.0 };
+        let row = 40.0;
+        (((pos - top) / row).max(0.0) as usize).min(count.saturating_sub(1))
+    } else {
+        let width = w.window.inner_size().width as f64 / w.window.scale_factor();
+        slot(pos, width, count)
+    }
 }
 
 fn follow(window: &Window, at: (i32, i32)) {
@@ -166,6 +206,14 @@ fn transfer(wins: &mut Vec<Win>, proxy: &EventLoopProxy<Msg>, tab: u32, from: u3
                 eprintln!("could not move the page: {e}");
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            use tao::platform::macos::WindowExtMacOS;
+            use wry::WebViewExtMacOS;
+            if let Err(e) = view.reparent(wins[t].window.ns_window() as *mut _) {
+                eprintln!("could not move the page: {e}");
+            }
+        }
         wins[t].views.push((id, view));
     }
     let moved = wins[f].tabs.remove(i);
@@ -187,6 +235,16 @@ fn transfer(wins: &mut Vec<Win>, proxy: &EventLoopProxy<Msg>, tab: u32, from: u3
 
 /// Gives the dragged tab a window of its own under the mouse.
 fn float(d: &mut Drag, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value, at: (i32, i32)) {
+    float_live(d, wins, target, proxy, next_id, cfg, at);
+    if let Some(w) = wins.iter().find(|w| w.key == d.win) {
+        // The window the tab left takes focus as it shows its next tab. Stay above it until the drop.
+        w.window.set_focus();
+        w.script("window.release&&release()");
+    }
+}
+
+/// Like `float`, but leaves the keyboard where it is, so a pointer drag keeps its events.
+fn float_live(d: &mut Drag, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value, at: (i32, i32)) {
     let Some(home) = wins.iter().position(|w| w.key == d.win) else { return };
     if wins[home].tabs.len() > 1 {
         let new = match Win::new(target, proxy, *next_id, cfg) {
@@ -199,61 +257,21 @@ fn float(d: &mut Drag, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>,
             new.window.set_inner_size(wins[home].window.inner_size());
         }
         follow(&new.window, at);
+        new.window.set_always_on_top(true);
         wins.push(new);
         transfer(wins, proxy, d.tab, d.win, key, 0);
         d.win = key;
+    } else {
+        let Some(w) = wins.iter().find(|w| w.key == d.win) else { return };
+        w.window.set_maximized(false);
+        follow(&w.window, at);
+        w.window.set_always_on_top(true);
     }
-    let Some(w) = wins.iter().find(|w| w.key == d.win) else { return };
-    w.window.set_maximized(false);
-    follow(&w.window, at);
-    // The window the tab left takes focus as it shows its next tab. Stay above it until the drop.
-    w.window.set_always_on_top(true);
-    w.window.set_focus();
-    w.script("window.release&&release()");
     d.floating = true;
 }
 
-/// Pulls a tab out into a new window on systems without live window dragging.
-/// The tab keeps its address, title, group and page state. The new window opens near the old one.
-#[cfg(not(windows))]
-pub fn detach(tab: u32, at: usize, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) {
-    // A lone tab already has its own window, so dragging it moves the window instead.
-    if wins[at].tabs.len() <= 1 {
-        let _ = wins[at].window.drag_window();
-        return;
-    }
-    let Some(i) = wins[at].tabs.iter().position(|t| t.id == tab) else { return };
-    let mut new = match Win::new(target, proxy, *next_id, cfg) {
-        Ok(new) => new,
-        Err(e) => return eprintln!("could not open window: {e}"),
-    };
-    *next_id += 1;
-    let key = new.key;
-    let size = wins[at].window.inner_size();
-    if size.width > 0 && size.height > 0 {
-        new.window.set_inner_size(size);
-    }
-    if let Ok(p) = wins[at].window.outer_position() {
-        new.window.set_outer_position(dpi::PhysicalPosition::new(p.x + 32, p.y + 32));
-    }
-    let moved = wins[at].tabs.remove(i);
-    wins[at].views.retain(|v| v.0 != tab);
-    if i < wins[at].active || wins[at].active == wins[at].tabs.len() {
-        wins[at].active = wins[at].active.saturating_sub(1);
-    }
-    let (old_key, old_active) = (wins[at].key, wins[at].active);
-    new.tabs.push(moved);
-    new.active = 0;
-    wins.push(new);
-    // Show the moved tab in its new window, and the next tab in the old one.
-    let _ = proxy.send_event(Msg::From(key, Box::new(Msg::Command("sel:0".into()))));
-    let _ = proxy.send_event(Msg::From(old_key, Box::new(Msg::Command(format!("sel:{old_active}")))));
-    if let Some(w) = wins.iter().find(|w| w.key == key) {
-        w.window.set_focus();
-    }
-}
-
-/// Called when the toolbar reports a tab pulled off its strip.
+/// Called when the toolbar reports a tab pulled off its strip on Windows.
+#[cfg(windows)]
 pub fn start(tab: u32, win: u32, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) -> Option<Drag> {
     let (x, y, _) = mouse()?;
     let mut d = Drag { tab, win, floating: false, last: Instant::now() };
@@ -262,6 +280,7 @@ pub fn start(tab: u32, win: u32, wins: &mut Vec<Win>, target: &EventLoopWindowTa
 }
 
 /// Follows the mouse until the button is let go.
+#[cfg(windows)]
 pub fn tick(drag: &mut Option<Drag>, wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) {
     let Some(d) = drag else { return };
     if d.last.elapsed() < Duration::from_millis(10) {
@@ -283,36 +302,108 @@ pub fn tick(drag: &mut Option<Drag>, wins: &mut Vec<Win>, target: &EventLoopWind
     let (tab, win) = (d.tab, d.win);
     // Still on the strip it belongs to: slide along it.
     if !d.floating {
-        if let Some(x) = over(&wins[home].window, at, 24.0) {
+        if let Some(pos) = over(&wins[home].window, at, 24.0) {
             let w = &mut wins[home];
-            let width = w.window.inner_size().width as f64 / w.window.scale_factor();
             let Some(from) = w.tabs.iter().position(|t| t.id == tab) else { return };
-            let to = slot(x, width, w.tabs.len());
+            let to = place_in(w, pos, 0);
             if move_tab(&mut w.tabs, from, to) {
                 w.active = to;
                 let _ = proxy.send_event(Msg::From(win, Box::new(Msg::Command(format!("sel:{to}")))));
             }
-            w.script(&format!("window.hold&&hold({tab},{x})"));
+            w.script(&format!("window.hold&&hold({tab},{pos})"));
             return;
         }
     }
     // Over another window's strip: join it.
     let other = wins.iter().filter(|w| w.key != win)
-        .filter_map(|w| over(&w.window, at, 8.0).map(|x| (depth(&w.window), w, x)))
-        .min_by_key(|found| found.0)
-        .map(|(_, w, x)| (w.key, slot(x, w.window.inner_size().width as f64 / w.window.scale_factor(), w.tabs.len() + 1), x));
-    if let Some((key, place, x)) = other {
+        .filter_map(|w| over(&w.window, at, 8.0).map(|pos| (depth(&w.window), w.key, place_in(w, pos, 1))))
+        .min_by_key(|found| found.0);
+    if let Some((_, key, place)) = other {
         wins[home].script("window.release&&release()");
         transfer(wins, proxy, tab, win, key, place);
         d.win = key;
         d.floating = false;
         if let Some(w) = wins.iter().find(|w| w.key == key) {
             w.window.set_focus();
-            w.script(&format!("window.hold&&hold({tab},{x})"));
         }
     } else if d.floating {
         follow(&wins[home].window, at);
     } else {
         float(d, wins, target, proxy, next_id, cfg, at);
+    }
+}
+
+/// Starts a live drag on Mac and Linux. The toolbar keeps sending the mouse position.
+#[cfg(not(windows))]
+pub fn begin(tab: u32, src: u32, at: (i32, i32), wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) -> Option<Drag> {
+    let home = wins.iter().position(|w| w.key == src)?;
+    if !wins[home].tabs.iter().any(|t| t.id == tab) {
+        return None;
+    }
+    let mut d = Drag { tab, win: src, floating: false, last: Instant::now() };
+    float_live(&mut d, wins, target, proxy, next_id, cfg, at);
+    Some(d)
+}
+
+/// Moves the dragged tab with the mouse, and joins another window when over its strip.
+#[cfg(not(windows))]
+pub fn moved(d: &mut Drag, at: (i32, i32), wins: &mut Vec<Win>, target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, next_id: &mut u32, cfg: &Value) {
+    let Some(home) = wins.iter().position(|w| w.key == d.win) else { return };
+    let (tab, win) = (d.tab, d.win);
+    // Back on the strip it belongs to: slide along it.
+    if !d.floating {
+        if let Some(pos) = over(&wins[home].window, at, 24.0) {
+            let w = &mut wins[home];
+            let Some(from) = w.tabs.iter().position(|t| t.id == tab) else { return };
+            let to = place_in(w, pos, 0);
+            if move_tab(&mut w.tabs, from, to) {
+                w.active = to;
+                let _ = proxy.send_event(Msg::From(win, Box::new(Msg::Command(format!("sel:{to}")))));
+            }
+            w.script(&format!("window.hold&&hold({tab},{pos})"));
+            return;
+        }
+    }
+    // Over another window's strip: join it.
+    let other = wins.iter().filter(|w| w.key != win)
+        .filter_map(|w| over(&w.window, at, 10.0).map(|pos| (depth(&w.window), w.key, place_in(w, pos, 1))))
+        .min_by_key(|found| found.0);
+    if let Some((_, key, place)) = other {
+        if let Some(w) = wins.iter().find(|w| w.key == win) {
+            w.script("window.release&&release()");
+        }
+        if let Some(w) = wins.iter().find(|w| w.key == key) {
+            w.window.set_always_on_top(false);
+        }
+        transfer(wins, proxy, tab, win, key, place);
+        d.win = key;
+        d.floating = false;
+        if let Some(w) = wins.iter().find(|w| w.key == key) {
+            w.script(&format!("window.hold&&hold({tab},0)"));
+        }
+    } else if d.floating {
+        if let Some(w) = wins.iter().find(|w| w.key == win) {
+            follow(&w.window, at);
+        }
+    } else {
+        float_live(d, wins, target, proxy, next_id, cfg, at);
+    }
+}
+
+/// Lets go of the dragged tab where it is.
+#[cfg(not(windows))]
+pub fn end(d: Drag, at: Option<(i32, i32)>, wins: &mut Vec<Win>, proxy: &EventLoopProxy<Msg>) {
+    if let (Some(at), Some(w)) = (at, wins.iter().find(|w| w.key == d.win)) {
+        if d.floating {
+            follow(&w.window, at);
+        }
+    }
+    for w in wins.iter() {
+        w.script("window.release&&release()");
+    }
+    if let Some(w) = wins.iter().find(|w| w.key == d.win) {
+        w.window.set_always_on_top(false);
+        w.window.set_focus();
+        let _ = proxy.send_event(Msg::From(w.key, Box::new(Msg::Refresh(false))));
     }
 }

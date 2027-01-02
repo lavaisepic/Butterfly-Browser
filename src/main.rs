@@ -2547,7 +2547,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => {}
         }
+        #[cfg(windows)]
         drag::tick(&mut dragging, &mut wins, target, &proxy, &mut next_id, &cfg);
+        #[cfg(windows)]
         if dragging.is_some() {
             *control_flow = ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(16));
         }
@@ -2663,17 +2665,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = proxy.send_event(Msg::From(wins[at].key, Box::new(Msg::Command("closemenu".into()))));
             return;
         }
-        if let Some(tab) = command.strip_prefix("detach:").and_then(|i| i.parse().ok()) {
-            if dragging.is_none() && wins[at].tabs.iter().any(|t| t.id == tab) {
+        if let Some(rest) = command.strip_prefix("detach:") {
+            let mut parts = rest.split(',');
+            let tab = parts.next().and_then(|i| i.parse::<u32>().ok());
+            let xy = match (parts.next().and_then(|v| v.parse::<i32>().ok()), parts.next().and_then(|v| v.parse::<i32>().ok())) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let _ = xy;
+            if let Some(tab) = tab.filter(|tab| dragging.is_none() && wins[at].tabs.iter().any(|t| t.id == *tab)) {
                 #[cfg(windows)]
                 {
                     let key = wins[at].key;
                     dragging = drag::start(tab, key, &mut wins, target, &proxy, &mut next_id, &cfg);
                     *control_flow = ControlFlow::Poll;
                 }
-                // Mac and Linux give the tab a window of its own right away.
+                // Mac and Linux follow the mouse from the toolbar's pointer events.
                 #[cfg(not(windows))]
-                drag::detach(tab, at, &mut wins, target, &proxy, &mut next_id, &cfg);
+                {
+                    let key = wins[at].key;
+                    dragging = drag::begin(tab, key, xy.unwrap_or((120, 60)), &mut wins, target, &proxy, &mut next_id, &cfg);
+                }
+            }
+            return;
+        }
+        // The mouse moved or was let go during a live drag on Mac and Linux.
+        #[cfg(not(windows))]
+        if dragging.is_some() && (command.starts_with("dragmove:") || command.starts_with("dragend:") || command == "dragcancel") {
+            let xy = |s: &str| -> Option<(i32, i32)> {
+                let (a, b) = s.split_once(',')?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            };
+            let going = command.starts_with("dragend:") || command == "dragcancel";
+            let coords = command.strip_prefix("dragmove:").or_else(|| command.strip_prefix("dragend:")).and_then(xy);
+            if going {
+                if let Some(d) = dragging.take() {
+                    drag::end(d, coords, &mut wins, &proxy);
+                }
+            } else if let (Some((x, y)), Some(d)) = (coords, dragging.as_mut()) {
+                drag::moved(d, (x, y), &mut wins, target, &proxy, &mut next_id, &cfg);
             }
             return;
         }

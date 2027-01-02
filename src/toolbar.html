@@ -911,8 +911,10 @@
     el.style.animation = 'none';
     el.classList.add('drag');
     const tabs = [...strip.querySelectorAll('.tab:not(.gone)')];
-    const shift = Math.max(tabs[0].offsetLeft - el.offsetLeft, Math.min(x - el.offsetWidth / 2 - el.offsetLeft, tabs.at(-1).offsetLeft - el.offsetLeft));
-    el.style.transform = `translateX(${shift}px)`;
+    const shift = V
+      ? Math.max(tabs[0].offsetTop - el.offsetTop, Math.min(x - el.offsetHeight / 2 - el.offsetTop, tabs.at(-1).offsetTop - el.offsetTop))
+      : Math.max(tabs[0].offsetLeft - el.offsetLeft, Math.min(x - el.offsetWidth / 2 - el.offsetLeft, tabs.at(-1).offsetLeft - el.offsetLeft));
+    el.style.transform = `${V ? 'translateY' : 'translateX'}(${shift}px)`;
   };
   window.release = () => strip.querySelectorAll('.drag').forEach(el => {
     const at = el.getBoundingClientRect().left;
@@ -926,21 +928,42 @@
     if (e.button !== 0 || e.target.closest('.x, .snd')) return;
     const tabs = [...strip.querySelectorAll('.tab:not(.gone)')], from = tabs.indexOf(el);
     const mids = tabs.map(t => (V ? t.offsetTop + t.offsetHeight / 2 : t.offsetLeft + t.offsetWidth / 2)), width = (V ? el.offsetHeight : el.offsetWidth) + 2;
-    let to = from, moved = false;
+    let to = from, moved = false, outside = false;
     const P = V ? 'offsetTop' : 'offsetLeft', T = V ? 'translateY' : 'translateX';
+    // Mac and Linux keep tracking the mouse here while the button is held.
+    const live = document.documentElement.classList.contains('nopw');
+    const point = m => Math.round(m.screenX * devicePixelRatio) + ',' + Math.round(m.screenY * devicePixelRatio);
+    // A lone tab takes its window along. Side tabs leave once pulled out of the sidebar.
+    const away = m => V
+      ? (m.clientX > strip.offsetWidth + 36 || m.clientX < -24 || m.clientY < -24 || m.clientY > innerHeight + 24)
+      : (tabs.length === 1 || m.clientY > strip.offsetHeight + 24 || m.clientY < -24 || m.clientX < -24 || m.clientX > innerWidth + 24);
     const move = m => {
+      if (outside) {
+        send('dragmove:' + point(m));
+        return;
+      }
       const dx = V ? m.clientY - e.clientY : m.clientX - e.clientX;
       if (!moved) {
         if (Math.abs(dx) < 6 && (V || Math.abs(m.clientY - e.clientY) < 24)) return;
         moved = true;
-        el.setPointerCapture(e.pointerId);
+        // Mac and Linux keep the capture on the page itself, so it survives the tab leaving the strip.
+        (live ? document.body : el).setPointerCapture(e.pointerId);
         el.classList.add('drag');
         strip.classList.add('sorting');
       }
-      // A lone tab takes its window with it.
-      if (!V && (tabs.length === 1 || m.clientY > strip.offsetHeight + 24 || m.clientY < -24 || m.clientX < -24 || m.clientX > innerWidth + 24)) {
+      // Pulled off the strip: Rust takes the tab. Windows follows the mouse itself;
+      // Mac and Linux send the moves from here until the button is let go.
+      if (away(m)) {
+        el.classList.remove('drag');
+        strip.classList.remove('sorting');
+        tabs.forEach(t => t.style.transform = '');
+        send('detach:' + el.dataset.id + ',' + point(m));
+        if (live) {
+          outside = true;
+          return;
+        }
         finish();
-        return send('detach:' + el.dataset.id);
+        return;
       }
       const x = Math.max(tabs[0][P] - el[P], Math.min(dx, tabs.at(-1)[P] - el[P]));
       // A neighbour gives way once the dragged tab covers half of it.
@@ -960,6 +983,11 @@
       tabs.forEach(t => t.style.transform = '');
     };
     const end = u => {
+      if (outside) {
+        finish();
+        send(u.type === 'pointercancel' ? 'dragcancel' : 'dragend:' + point(u));
+        return;
+      }
       const at = el.getBoundingClientRect().left;
       finish();
       if (!moved || u.type === 'pointercancel') return;
