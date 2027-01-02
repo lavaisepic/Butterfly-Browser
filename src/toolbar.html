@@ -183,6 +183,8 @@
   .vtabs #tabs .win button { height:32px; }
   .mac #tabs { padding-left:78px; }
   .mac .win { display:none; }
+  /* Linux uses the system title bar and buttons. */
+  .linux .win { display:none; }
   html.mac, .mac body { background:transparent; }
   .mac nav, .mac #bar { background:var(--base); }
   /* Mac: room for the traffic lights, and a see-through page area so suggestions don't blank the site. */
@@ -284,7 +286,9 @@
   if (window.PAGE) { document.documentElement.classList.add('settings'); $('page').hidden = false; $('p-' + PAGE).hidden = false; }
   if (window.POPUP) document.documentElement.classList.add('popup');
   else if (!window.PAGE && navigator.platform.startsWith('Mac')) document.documentElement.classList.add('mac');
-  if (navigator.platform.startsWith('Mac')) document.documentElement.classList.add('nopw');
+  // Linux also keeps the real title bar, so the toolbar wears no window buttons.
+  if (navigator.platform.startsWith('Linux')) document.documentElement.classList.add('linux');
+  if (navigator.platform.startsWith('Mac') || navigator.platform.startsWith('Linux')) document.documentElement.classList.add('nopw');
   addEventListener('keydown', e => { if (e.key === 'Escape') send('closemenu'); });
   if (!window.POPUP) addEventListener('mousedown', e => {
     if (!e.target.closest('#dots, #dl, #key, #info, #ext, #pins')) send('closemenu');

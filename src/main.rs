@@ -233,14 +233,32 @@ impl Tx {
     }
 }
 
-fn session_path() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?;
-    let mut dir = std::path::PathBuf::from(dir);
-    if cfg!(target_os = "macos") {
-        dir.push("Library/Application Support/Butterfly");
+/// The folder with settings, history, session and extensions.
+fn data_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        // Follows the usual Linux data folder: ~/.local/share/butterfly
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))?;
+        let dir = base.join("butterfly");
         std::fs::create_dir_all(&dir).ok()?;
+        return Some(dir);
     }
-    Some(dir.join("rusty-browser-session.txt"))
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dir = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?;
+        let mut dir = std::path::PathBuf::from(dir);
+        if cfg!(target_os = "macos") {
+            dir.push("Library/Application Support/Butterfly");
+            std::fs::create_dir_all(&dir).ok()?;
+        }
+        Some(dir)
+    }
+}
+
+fn session_path() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join("rusty-browser-session.txt"))
 }
 
 /// First line is the active tab, then one "url<TAB>title" line per tab.
@@ -1903,6 +1921,53 @@ fn autostart(on: bool) -> std::io::Result<()> {
     reg.creation_flags(NO_WINDOW).status().map(|_| ())
 }
 
+/// Linux starts desktop programs listed in ~/.config/autostart.
+#[cfg(target_os = "linux")]
+fn autostart(on: bool) -> std::io::Result<()> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config folder"))?;
+    let dir = base.join("autostart");
+    let file = dir.join("butterfly.desktop");
+    if on {
+        let exe = std::env::current_exe()?;
+        std::fs::create_dir_all(&dir)?;
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Butterfly\nComment=Butterfly Browser\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        std::fs::write(file, entry)
+    } else {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Linux: make Butterfly the default browser with xdg-settings.
+#[cfg(target_os = "linux")]
+fn make_default() -> std::io::Result<()> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no data folder"))?;
+    let dir = base.join("applications");
+    std::fs::create_dir_all(&dir)?;
+    let exe = std::env::current_exe()?;
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Butterfly\nComment=A fast, private web browser\nExec=\"{}\" %u\nIcon=butterfly\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\n",
+        exe.display()
+    );
+    std::fs::write(dir.join("butterfly.desktop"), entry)?;
+    let run = |args: &[&str]| std::process::Command::new("xdg-settings").args(args).status();
+    // A desktop file with a path needs the absolute path on some desktops; the name works on most.
+    let _ = run(&["set", "default-web-browser", "butterfly.desktop"]);
+    let _ = std::process::Command::new("update-desktop-database").arg(&dir).status();
+    Ok(())
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -2685,7 +2750,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             result = p.evaluate_script(&script);
                         }
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     "default" => {
                         if let Err(e) = make_default() {
                             eprintln!("could not register Butterfly: {e}");
@@ -2712,10 +2777,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         store(&cfg);
                         BOOKBAR.store(false, Ordering::Relaxed);
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if let Err(e) = autostart(false) {
                             eprintln!("could not change startup: {e}");
                         }
+                        #[cfg(not(any(windows, target_os = "linux")))]
+                        let _ = false;
                         (arrange, redraw) = (true, true);
                     }
                     #[cfg(windows)]
@@ -2803,6 +2870,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         #[cfg(target_os = "macos")]
                         if let Some((_, p)) = views.iter().find(|(id, _)| *id == tabs[active].id) {
                             mac::stack(p, &toolbar, side() > 0.0 && dropped == 0.0);
+                        }
+                        // Linux stacks the page above the toolbar, so hide the page while suggestions show.
+                        #[cfg(target_os = "linux")]
+                        {
+                            arrange = true;
                         }
                         #[cfg(windows)]
                         if dropped > 0.0 {
@@ -2912,17 +2984,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 if k == "vtabs" {
                                     VTABS.store(v == "on", Ordering::Relaxed);
                                 }
-                                #[cfg(windows)]
-                                {
-                                    if k == "autostart" {
-                                        if let Err(e) = autostart(v == "on") {
-                                            eprintln!("could not change startup: {e}");
-                                        }
+                                #[cfg(any(windows, target_os = "linux"))]
+                                if k == "autostart" {
+                                    if let Err(e) = autostart(v == "on") {
+                                        eprintln!("could not change startup: {e}");
                                     }
-                                    for (_, view) in &views {
-                                        if let Err(e) = apply(view, &cfg) {
-                                            eprintln!("could not apply setting: {e}");
-                                        }
+                                }
+                                #[cfg(windows)]
+                                for (_, view) in &views {
+                                    if let Err(e) = apply(view, &cfg) {
+                                        eprintln!("could not apply setting: {e}");
                                     }
                                 }
                             }
@@ -3299,7 +3370,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             result = result.and(toolbar.set_visible(shown && !full)).and(toolbar.set_bounds(top));
             let zoom = text(&cfg, "zoom", "1").parse().unwrap_or(1.0);
             for (id, p) in views.iter().rev() {
-                let front = shown && *id == tabs[active].id;
+                // Linux stacks the page above the toolbar, so step the page aside for the suggestion box.
+                let front = shown && *id == tabs[active].id && !(cfg!(target_os = "linux") && dropped > 0.0);
                 // Hiding the old page now would show bare window until the new one paints.
                 if holding && !front {
                     continue;

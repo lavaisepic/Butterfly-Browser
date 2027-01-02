@@ -1,0 +1,125 @@
+name: Build
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release
+      - name: Copy WebView2Loader.dll
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem 'target', ($env:USERPROFILE + '\.cargo\registry\src') -Recurse -Filter WebView2Loader.dll -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'x64' } | Select-Object -First 1
+          Copy-Item $dll.FullName 'target\release\' -Force
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+          Copy-Item dist\ButterflySetup.exe dist\Butterfly-Windows.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Butterfly*.exe
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install WebKitGTK and GTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release
+      - name: Package
+        run: |
+          tar -czf Butterfly-Linux.tar.gz -C target/release butterfly
+          ls -l Butterfly-Linux.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: Butterfly-Linux.tar.gz
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build for Apple silicon
+        run: cargo build --release --target aarch64-apple-darwin
+      - name: Build for Intel Macs
+        run: cargo build --release --target x86_64-apple-darwin
+      - name: Test
+        run: cargo test --release
+      - name: Package the app
+        run: |
+          set -e
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          app=target/Butterfly.app/Contents
+          rm -rf target/Butterfly.app
+          mkdir -p $app/MacOS $app/Resources
+          lipo -create target/aarch64-apple-darwin/release/butterfly target/x86_64-apple-darwin/release/butterfly -output $app/MacOS/butterfly
+          lipo -archs $app/MacOS/butterfly
+          cp assets/butterfly.icns $app/Resources/
+          cat > $app/Info.plist <<P
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>Butterfly</string>
+          <key>CFBundleIdentifier</key><string>com.lavaisepic.butterfly</string>
+          <key>CFBundleExecutable</key><string>butterfly</string>
+          <key>CFBundleIconFile</key><string>butterfly</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>$version</string>
+          <key>LSMinimumSystemVersion</key><string>10.15</string>
+          <key>NSHighResolutionCapable</key><true/>
+          <key>NSCameraUsageDescription</key><string>A website wants to use your camera.</string>
+          <key>NSMicrophoneUsageDescription</key><string>A website wants to use your microphone.</string>
+          </dict></plist>
+          P
+          codesign --force -s - target/Butterfly.app
+          ditto -c -k --keepParent target/Butterfly.app Butterfly-Mac.zip
+          ls -lh Butterfly-Mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: Butterfly-Mac.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -lR dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ButterflySetup.exe
+            dist/Butterfly-Windows.exe
+            dist/Butterfly-Linux.tar.gz
+            dist/Butterfly-Mac.zip

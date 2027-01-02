@@ -1,0 +1,7 @@
+# Build output
+/target/
+/dist/
+
+# Local editor and OS files
+.DS_Store
+Thumbs.db

@@ -32,7 +32,8 @@ impl Win {
     pub fn new(target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>, key: u32, cfg: &Value) -> Result<Win, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
             .with_title("Butterfly")
-            .with_decorations(cfg!(target_os = "macos"))
+            // Linux keeps its own title bar, so the window can be moved and resized.
+            .with_decorations(!cfg!(windows))
             .with_inner_size(LogicalSize::new(1100.0, 750.0));
         // On a Mac, keep the real red, yellow and green buttons over the tab strip.
         #[cfg(target_os = "macos")]

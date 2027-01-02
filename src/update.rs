@@ -4,7 +4,14 @@ use std::process::Command;
 use std::time::Duration;
 
 const REPO: &str = "lavaisepic/Butterfly-Browser";
-const ASSET: &str = if cfg!(target_os = "macos") { "Butterfly-Mac.zip" } else { "ButterflySetup.exe" };
+const ASSET: &str = if cfg!(target_os = "macos") {
+    // One zip with both Apple silicon and Intel builds inside.
+    "Butterfly-Mac.zip"
+} else if cfg!(target_os = "linux") {
+    "Butterfly-Linux.tar.gz"
+} else {
+    "ButterflySetup.exe"
+};
 const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone)]
@@ -113,8 +120,10 @@ fn download(release: &Release) -> Result<std::path::PathBuf, String> {
         .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-FileHash -LiteralPath $env:BF_SETUP -Algorithm SHA256).Hash"])
         .env("BF_SETUP", &file)
         .output();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let hash = quiet("shasum").args(["-a", "256"]).arg(&file).output();
+    #[cfg(target_os = "linux")]
+    let hash = quiet("sha256sum").arg(&file).output();
     let hash = hash.map_err(|e| e.to_string())?;
     // Windows prints only the hash; shasum adds the file name after it.
     let matches = String::from_utf8_lossy(&hash.stdout).split_whitespace().next().is_some_and(|h| h.eq_ignore_ascii_case(&release.sha256));
@@ -147,8 +156,35 @@ fn install(release: &Release) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Unpacks the new butterfly program and leaves a helper that swaps it in once Butterfly has closed.
+#[cfg(target_os = "linux")]
+fn install(release: &Release) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tar = download(release)?;
+    let unpacked = tar.with_extension("unpacked");
+    let _ = std::fs::remove_dir_all(&unpacked);
+    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+    let done = Command::new("tar").arg("-xzf").arg(&tar).arg("-C").arg(&unpacked).status().map_err(|e| e.to_string())?;
+    let fresh = unpacked.join("butterfly");
+    if !done.success() || !fresh.is_file() {
+        return Err("the download has no butterfly program in it.".into());
+    }
+    // The old program stays until the new one is next to it, then replaces it in one step.
+    let script = r#"while kill -0 "$BF_PID" 2>/dev/null; do sleep 0.5; done
+cp "$BF_NEW" "$BF_EXE.new" && chmod +x "$BF_EXE.new" && mv -f "$BF_EXE.new" "$BF_EXE" || exit 1
+nohup "$BF_EXE" >/dev/null 2>&1 &"#;
+    Command::new("sh")
+        .args(["-c", script])
+        .env("BF_PID", std::process::id().to_string())
+        .env("BF_EXE", &exe)
+        .env("BF_NEW", &fresh)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// Unpacks the new Butterfly.app and leaves a helper that swaps it in once Butterfly has closed.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn install(release: &Release) -> Result<(), String> {
     // The program is at Butterfly.app/Contents/MacOS/butterfly.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
