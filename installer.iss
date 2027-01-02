@@ -1,7 +1,7 @@
 ; Build with build.bat first, then open this file in Inno Setup and press Compile.
 [Setup]
 AppName=Butterfly Browser
-AppVersion=1.0.7
+AppVersion=1.0.8
 DefaultDirName={autopf}\Butterfly Browser
 DefaultGroupName=Butterfly
 PrivilegesRequired=lowest

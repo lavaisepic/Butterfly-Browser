@@ -122,21 +122,82 @@ pub fn round_corner(page: &WebView, radius: f64) {
     }
 }
 
-/// Without an Edit menu, Cmd+C, V, X and A do nothing on macOS.
+/// The macOS menu bar: the app menu plus the menus other browsers have.
+/// Each id is a shortcut name that main.rs turns into a command.
 pub fn menu() -> Result<muda::Menu, muda::Error> {
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{Menu, MenuItem, PredefinedMenuItem as P, Submenu};
-    let app = Submenu::with_items("Butterfly", true, &[&P::hide(None), &P::separator(), &P::quit(None)])?;
-    let edit = Submenu::with_items("Edit", true, &[&P::undo(None), &P::redo(None), &P::separator(), &P::cut(None), &P::copy(None), &P::paste(None), &P::select_all(None)])?;
-    // Each id is the name of the shortcut it stands for.
-    let item = |id: &str, label: &str, keys: Modifiers, code: Code| MenuItem::with_id(id, label, true, Some(Accelerator::new(Some(keys), code)));
-    let file = Submenu::with_items("File", true, &[
-        &item("t", "New Tab", Modifiers::SUPER, Code::KeyT),
-        &item("n", "New Window", Modifiers::SUPER, Code::KeyN),
-        &item("reopen", "Reopen Closed Tab", Modifiers::SUPER | Modifiers::SHIFT, Code::KeyT),
-        &item("w", "Close Tab", Modifiers::SUPER, Code::KeyW),
+    let app = Submenu::with_items("Butterfly", true, &[
+        &P::about(Some("About Butterfly"), None),
+        &P::separator(),
+        &P::services(Some("Services")),
+        &P::separator(),
+        &P::hide(Some("Hide Butterfly")),
+        &P::hide_others(Some("Hide Others")),
+        &P::show_all(Some("Show All")),
+        &P::separator(),
+        &P::quit(Some("Quit Butterfly")),
     ])?;
-    let menu = Menu::with_items(&[&app, &file, &edit])?;
+    // An item with no shortcut passes None.
+    let item = |id: &str, label: &str, keys: Option<(Modifiers, Code)>| {
+        MenuItem::with_id(id, label, true, keys.map(|(mods, code)| Accelerator::new(Some(mods), code)))
+    };
+    let file = Submenu::with_items("File", true, &[
+        &item("n", "New Window", Some((Modifiers::SUPER, Code::KeyN))),
+        &item("private", "New Private Window", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyN))),
+        &item("reopen", "Reopen Closed Tab", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyT))),
+        &P::separator(),
+        &item("closewin", "Close Window", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyW))),
+        &P::separator(),
+        &item("p", "Print…", Some((Modifiers::SUPER, Code::KeyP))),
+    ])?;
+    let edit = Submenu::with_items("Edit", true, &[
+        &P::undo(None),
+        &P::redo(None),
+        &P::separator(),
+        &P::cut(None),
+        &P::copy(None),
+        &P::paste(None),
+        &P::select_all(None),
+        &P::separator(),
+        &item("f", "Find…", Some((Modifiers::SUPER, Code::KeyF))),
+        &item("l", "Focus Address Bar", Some((Modifiers::SUPER, Code::KeyL))),
+    ])?;
+    let view = Submenu::with_items("View", true, &[
+        &item("back", "Back", Some((Modifiers::SUPER, Code::BracketLeft))),
+        &item("forward", "Forward", Some((Modifiers::SUPER, Code::BracketRight))),
+        &item("r", "Reload Page", Some((Modifiers::SUPER, Code::KeyR))),
+        &item("home", "Home", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyH))),
+        &P::separator(),
+        &item("zoomin", "Zoom In", Some((Modifiers::SUPER, Code::Equal))),
+        &item("zoomout", "Zoom Out", Some((Modifiers::SUPER, Code::Minus))),
+        &item("zoomreset", "Actual Size", Some((Modifiers::SUPER, Code::Digit0))),
+        &P::separator(),
+        &P::fullscreen(None),
+    ])?;
+    let history = Submenu::with_items("History", true, &[
+        &item("h", "Show All History", Some((Modifiers::SUPER, Code::KeyY))),
+    ])?;
+    let bookmarks = Submenu::with_items("Bookmarks", true, &[
+        &item("d", "Bookmark This Page", Some((Modifiers::SUPER, Code::KeyD))),
+    ])?;
+    let tabs = Submenu::with_items("Tabs", true, &[
+        &item("t", "New Tab", Some((Modifiers::SUPER, Code::KeyT))),
+        &item("w", "Close Tab", Some((Modifiers::SUPER, Code::KeyW))),
+        &P::separator(),
+        &item("tab", "Next Tab", Some((Modifiers::CONTROL, Code::Tab))),
+        &item("prev", "Previous Tab", Some((Modifiers::CONTROL | Modifiers::SHIFT, Code::Tab))),
+    ])?;
+    let window = Submenu::with_items("Window", true, &[
+        &P::minimize(None),
+        &P::maximize(None),
+        &P::separator(),
+        &P::bring_all_to_front(None),
+    ])?;
+    let help = Submenu::with_items("Help", true, &[
+        &item("about", "Keyboard Shortcuts", None),
+    ])?;
+    let menu = Menu::with_items(&[&app, &file, &edit, &view, &history, &bookmarks, &tabs, &window, &help])?;
     menu.init_for_nsapp();
     Ok(menu)
 }

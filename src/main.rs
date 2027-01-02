@@ -2418,9 +2418,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let last = std::sync::Mutex::new(None::<std::time::Instant>);
         muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
             let key = event.id.0;
-            if !matches!(key.as_str(), "t" | "n" | "w" | "reopen") {
-                return;
-            }
             // A held Cmd+N repeats, and would open window after window.
             if key == "n" {
                 if let Ok(mut last) = last.lock() {
@@ -2687,6 +2684,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         String::new()
                     }
                     "r" | "reload" => "reload".to_string(),
+                    "back" | "forward" | "home" => k.clone(),
+                    "private" => "private".to_string(),
+                    "closewin" => "closewin".to_string(),
+                    "about" => "show:about".to_string(),
+                    "zoomin" | "zoomout" | "zoomreset" => {
+                        let now = text(&cfg, "zoom", "1").parse::<f64>().unwrap_or(1.0);
+                        let next = match k.as_str() {
+                            "zoomin" => (now + 0.1).min(3.0),
+                            "zoomout" => (now - 0.1).max(0.5),
+                            _ => 1.0,
+                        };
+                        format!("set:zoom={next:.1}")
+                    }
                     _ => String::new(),
                 };
                 Event::UserEvent(Msg::Command(cmd))
