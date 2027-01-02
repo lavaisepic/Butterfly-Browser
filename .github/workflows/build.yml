@@ -91,7 +91,7 @@ jobs:
       - name: Package the universal app
         run: |
           set -e
-          version=$(sed -n 's/^version = "(.*)"//p' Cargo.toml | head -n 1)
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           app=target/Butterfly.app/Contents
           rm -rf target/Butterfly.app
           mkdir -p $app/MacOS $app/Resources
