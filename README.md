@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/butterfly.png" alt="Butterfly Browser logo" width="160">
+<img src="assets/banner.png" alt="Butterfly Browser banner" width="100%">
 
 # Butterfly Browser
 
