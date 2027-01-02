@@ -2,8 +2,6 @@
 
 <img src="assets/banner.png" alt="Butterfly Browser banner" width="100%">
 
-# Butterfly Browser
-
 <img width="1100" height="750" alt="image" src="https://github.com/user-attachments/assets/89d53099-0309-40c3-8660-ecb2aaf26b73" />
 
 ### A fast, private, lightweight browser for Windows, macOS and Linux.
