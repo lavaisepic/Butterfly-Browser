@@ -942,6 +942,7 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
         .with_initialization_script(&setup)
         .with_bounds(layout(window).1)
         .with_incognito(private())
+        .with_devtools(true)
         .extensions()
         .with_background_color(if dark { (13, 15, 20, 255) } else { (246, 248, 251, 255) })
         .with_initialization_script(KEYS)
@@ -1123,6 +1124,7 @@ fn ui(proxy: &Tx, setup: &str, html: &str) -> WebViewBuilder<'static> {
         // These views may send commands, so no web address may ever load in them.
         .with_navigation_handler(|url| !["http:", "https:", "file:", "ftp:"].iter().any(|p| url.starts_with(p)))
         .with_incognito(private())
+        .with_devtools(true)
         .extensions()
         .with_initialization_script(KEYS)
         .with_initialization_script(setup)

@@ -374,9 +374,9 @@
   const blank = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="gray" stroke-width="1.5"/></svg>');
   // Side tabs: bookmarks live in the sidebar. Pinned ones show as tiles at the top.
   function drawVmarks(cfg) {
-    const host = $('vmarks'), pins = Array.isArray(cfg.vpins) ? cfg.vpins : [];
-    const pinned = pins.map(u => marks.find(m => m[1] === u)).filter(Boolean);
-    const rest = marks.filter(m => !pins.includes(m[1]));
+    const host = $('vmarks'), vpins = Array.isArray(cfg.vpins) ? cfg.vpins : [];
+    const pinned = vpins.map(u => marks.find(m => m[1] === u)).filter(Boolean);
+    const rest = marks.filter(m => !vpins.includes(m[1]));
     const show = window.V && (cfg.bookbar === 'on' || pinned.length > 0);
     host.hidden = !show;
     if (!show) { host.replaceChildren(); return; }
@@ -461,17 +461,17 @@
     $('level').textContent = Math.round(zoom * 100) + '%';
     past = cfg.history || [];
     drawHistory();
-    const pins = Array.isArray(cfg.vpins) ? cfg.vpins : [];
+    const vpins = Array.isArray(cfg.vpins) ? cfg.vpins : [];
     const pinhere = $('pinhere');
     const webhere = /^https?:/.test(here) || /^file:/.test(here);
     pinhere.hidden = !webhere;
     pinhere.disabled = !webhere;
-    pinhere.querySelector('b').lastChild.textContent = pins.includes(here) ? 'Unpin this page from sidebar' : 'Pin this page to sidebar';
+    pinhere.querySelector('b').lastChild.textContent = vpins.includes(here) ? 'Unpin this page from sidebar' : 'Pin this page to sidebar';
     document.getElementById('marks').replaceChildren(...(cfg.marks || []).map(([t, u], i) => {
       const row = document.createElement('div');
       row.className = 'mark';
       const go = button(t, u, 'go:' + u, '');
-      const on = pins.includes(u);
+      const on = vpins.includes(u);
       const pin = iconise(button('', on ? 'Unpin from sidebar' : 'Pin to sidebar', 'vpin:' + u, on ? 'on' : ''), on ? 'unpin' : 'pin');
       row.append(go, pin, button('×', 'Remove', 'unmark:' + i, ''));
       return row;
