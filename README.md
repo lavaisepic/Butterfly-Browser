@@ -124,11 +124,12 @@ Get the latest version from the [**Releases page**](https://github.com/lavaisepi
 - Spell check and page language
 
 ### Extensions
-- Add extensions from the **Chrome Web Store**
-- Add an unpacked extension from a folder
+- Add extensions from the **Chrome Web Store** (Windows)
+- Add an unpacked extension from a folder on **Windows and Linux**
 - Import extensions from Edge or Chrome
 - Pin favourites to the toolbar
 - The add-extension prompt shows what each extension can read and change
+- On Linux, extensions run their content scripts (JavaScript and CSS) on matching pages
 
 ---
 
@@ -237,13 +238,13 @@ Search suggestions are optional and can be turned off in Settings. They are alwa
 
 **Is Butterfly free?** Yes. Download it, use it, share it.
 
-**Does it work on Linux?** Yes. Download the Linux tarball. A few Windows-only extras (the password manager, ad-list extensions and page-as-app install) are not in the Linux build yet.
+**Does it work on Linux?** Yes. Download the Linux tarball. You can add unpacked extensions from a folder in Settings → Extensions. A few Windows-only extras (the password manager, Chrome Web Store installs and page-as-app install) are not in the Linux build yet.
 
 **Does it run on Intel Macs?** Yes. The Mac download contains both Intel and Apple silicon code in one app.
 
 **Something is broken.** Open an [issue](https://github.com/lavaisepic/Butterfly-Browser/issues) with what you did, what you expected and what happened.
 
-**How do updates work?** Butterfly checks for a new release when it starts and every few hours after that. When a new version is ready, it shows a prompt, checks the download, and installs it for you.
+**How do updates work?** Butterfly checks for a new release on GitHub when it starts and every few hours after that. When a new version is ready, it shows a prompt, checks the download, and installs it for you. In **Settings → About Butterfly → Updates** you can press **Check for updates** or turn automatic checks off.
 
 ---
 

@@ -74,27 +74,63 @@ jobs:
           name: linux
           path: Butterfly-Linux.tar.gz
 
-  mac:
-    runs-on: macos-latest
+  mac-arm:
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - name: Build for Apple silicon
         run: cargo build --release --target aarch64-apple-darwin
-      - name: Build for Intel Macs
+      - name: Test
+        run: cargo test --release --target aarch64-apple-darwin
+      - name: Smoke test
+        run: ./target/aarch64-apple-darwin/release/butterfly --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64
+          path: target/aarch64-apple-darwin/release/butterfly
+
+  mac-intel:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: Build for Intel
         run: cargo build --release --target x86_64-apple-darwin
       - name: Test
-        run: cargo test --release
-      - name: Package the app
+        run: cargo test --release --target x86_64-apple-darwin
+      - name: Smoke test
+        run: ./target/x86_64-apple-darwin/release/butterfly --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-x86_64
+          path: target/x86_64-apple-darwin/release/butterfly
+
+  mac:
+    needs: [mac-arm, mac-intel]
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-arm64
+          path: target/mac-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-x86_64
+          path: target/mac-x86_64
+      - name: Package the universal app
         run: |
           set -e
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           app=target/Butterfly.app/Contents
           rm -rf target/Butterfly.app
           mkdir -p $app/MacOS $app/Resources
-          lipo -create target/aarch64-apple-darwin/release/butterfly target/x86_64-apple-darwin/release/butterfly -output $app/MacOS/butterfly
+          lipo -create target/mac-arm64/butterfly target/mac-x86_64/butterfly -output $app/MacOS/butterfly
           lipo -archs $app/MacOS/butterfly
           cp assets/butterfly.icns $app/Resources/
           cat > $app/Info.plist <<P
@@ -117,10 +153,9 @@ jobs:
           ls -lh Butterfly-Mac.zip
       - name: Smoke test the built app
         run: |
-          ./target/aarch64-apple-darwin/release/butterfly --version
-          ./target/Butterfly.app/Contents/MacOS/butterfly --version
           lipo -archs target/Butterfly.app/Contents/MacOS/butterfly | grep -q x86_64
           lipo -archs target/Butterfly.app/Contents/MacOS/butterfly | grep -q arm64
+          ./target/Butterfly.app/Contents/MacOS/butterfly --version
       - uses: actions/upload-artifact@v4
         with:
           name: mac
