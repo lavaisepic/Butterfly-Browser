@@ -124,11 +124,21 @@ pub fn round_corner(page: &WebView, radius: f64) {
 
 /// The macOS menu bar: the app menu plus the menus other browsers have.
 /// Each id is a shortcut name that main.rs turns into a command.
+/// Hidden passwords and autofill have no place on macOS.
 pub fn menu() -> Result<muda::Menu, muda::Error> {
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{Menu, MenuItem, PredefinedMenuItem as P, Submenu};
+    // An item with no shortcut passes None.
+    let item = |id: &str, label: &str, keys: Option<(Modifiers, Code)>| {
+        MenuItem::with_id(id, label, true, keys.map(|(mods, code)| Accelerator::new(Some(mods), code)))
+    };
     let app = Submenu::with_items("Butterfly", true, &[
         &P::about(Some("About Butterfly"), None),
+        &item("updates", "Check for Updates…", None),
+        &item("whatsnew", "What's New…", None),
+        &P::separator(),
+        &item(",", "Settings…", Some((Modifiers::SUPER, Code::Comma))),
+        &item("welcome", "Welcome…", None),
         &P::separator(),
         &P::services(Some("Services")),
         &P::separator(),
@@ -138,15 +148,15 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
         &P::separator(),
         &P::quit(Some("Quit Butterfly")),
     ])?;
-    // An item with no shortcut passes None.
-    let item = |id: &str, label: &str, keys: Option<(Modifiers, Code)>| {
-        MenuItem::with_id(id, label, true, keys.map(|(mods, code)| Accelerator::new(Some(mods), code)))
-    };
     let file = Submenu::with_items("File", true, &[
         &item("n", "New Window", Some((Modifiers::SUPER, Code::KeyN))),
+        &item("t", "New Tab", Some((Modifiers::SUPER, Code::KeyT))),
         &item("private", "New Private Window", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyN))),
         &item("reopen", "Reopen Closed Tab", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyT))),
         &P::separator(),
+        &item("l", "Open Address…", Some((Modifiers::SUPER, Code::KeyL))),
+        &P::separator(),
+        &item("w", "Close Tab", Some((Modifiers::SUPER, Code::KeyW))),
         &item("closewin", "Close Window", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyW))),
         &P::separator(),
         &item("p", "Print…", Some((Modifiers::SUPER, Code::KeyP))),
@@ -160,10 +170,13 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
         &P::paste(None),
         &P::select_all(None),
         &P::separator(),
-        &item("f", "Find…", Some((Modifiers::SUPER, Code::KeyF))),
-        &item("l", "Focus Address Bar", Some((Modifiers::SUPER, Code::KeyL))),
+        &item("f", "Find on Page…", Some((Modifiers::SUPER, Code::KeyF))),
+        &item("findnext", "Find Next", Some((Modifiers::SUPER, Code::KeyG))),
+        &item("findprev", "Find Previous", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyG))),
     ])?;
     let view = Submenu::with_items("View", true, &[
+        &item("vtabs", "Show Tabs in Sidebar", None),
+        &P::separator(),
         &item("back", "Back", Some((Modifiers::SUPER, Code::BracketLeft))),
         &item("forward", "Forward", Some((Modifiers::SUPER, Code::BracketRight))),
         &item("r", "Reload Page", Some((Modifiers::SUPER, Code::KeyR))),
@@ -173,20 +186,34 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
         &item("zoomout", "Zoom Out", Some((Modifiers::SUPER, Code::Minus))),
         &item("zoomreset", "Actual Size", Some((Modifiers::SUPER, Code::Digit0))),
         &P::separator(),
+        &item("inspect", "Web Inspector", Some((Modifiers::SUPER | Modifiers::ALT, Code::KeyI))),
+        &item("jsconsole", "JavaScript Console", Some((Modifiers::SUPER | Modifiers::ALT, Code::KeyJ))),
+        &item("inspectel", "Inspect Element", Some((Modifiers::SUPER | Modifiers::ALT, Code::KeyC))),
+        &P::separator(),
         &P::fullscreen(None),
     ])?;
     let history = Submenu::with_items("History", true, &[
         &item("h", "Show All History", Some((Modifiers::SUPER, Code::KeyY))),
+        &item("j", "Downloads", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyJ))),
+        &P::separator(),
+        &item("clearhistory", "Clear History…", None),
     ])?;
     let bookmarks = Submenu::with_items("Bookmarks", true, &[
         &item("d", "Bookmark This Page", Some((Modifiers::SUPER, Code::KeyD))),
+        &item("markall", "Bookmark All Tabs", None),
+        &P::separator(),
+        &item("bookbar", "Show Bookmarks Bar", None),
     ])?;
     let tabs = Submenu::with_items("Tabs", true, &[
-        &item("t", "New Tab", Some((Modifiers::SUPER, Code::KeyT))),
-        &item("w", "Close Tab", Some((Modifiers::SUPER, Code::KeyW))),
-        &P::separator(),
         &item("tab", "Next Tab", Some((Modifiers::CONTROL, Code::Tab))),
         &item("prev", "Previous Tab", Some((Modifiers::CONTROL | Modifiers::SHIFT, Code::Tab))),
+        &P::separator(),
+        &item("dupe", "Duplicate Tab", Some((Modifiers::SUPER | Modifiers::SHIFT, Code::KeyD))),
+        &item("copyaddr", "Copy Address", None),
+        &P::separator(),
+        &item("closeothers", "Close Other Tabs", None),
+        &item("closeabove", "Close Tabs Above", None),
+        &item("closebelow", "Close Tabs Below", None),
     ])?;
     let window = Submenu::with_items("Window", true, &[
         &P::minimize(None),
@@ -195,7 +222,9 @@ pub fn menu() -> Result<muda::Menu, muda::Error> {
         &P::bring_all_to_front(None),
     ])?;
     let help = Submenu::with_items("Help", true, &[
-        &item("about", "Keyboard Shortcuts", None),
+        &item("shortcuts", "Keyboard Shortcuts", None),
+        &item("feedback", "Send Feedback…", None),
+        &item("github", "Butterfly on GitHub", None),
     ])?;
     let menu = Menu::with_items(&[&app, &file, &edit, &view, &history, &bookmarks, &tabs, &window, &help])?;
     menu.init_for_nsapp();

@@ -168,17 +168,27 @@
   .file small { display:block; }
   #running:not(:empty) + #files > small:only-child { display:none; }
   .vtabs body, .vtabs nav, .vtabs #bar { background:var(--frame); }
-  .vtabs #tabs { position:fixed; inset:0 auto 0 0; width:220px; height:auto; box-sizing:border-box; flex-direction:column; align-items:stretch; gap:4px; padding:12px 10px; overflow-y:auto; }
-  .vtabs .tab { flex:0 0 36px; height:36px; max-width:none; border-radius:10px; box-shadow:inset 3px 0 0 var(--g,transparent); animation-name:open-side; }
+  .vtabs #tabs { position:fixed; inset:0 auto 0 0; width:var(--sw,220px); height:auto; box-sizing:border-box; flex-direction:column; align-items:stretch; gap:4px; padding:12px 10px; overflow-y:auto; overscroll-behavior:contain; }
+  /* A thin scroll bar that stays out of the way. The mouse wheel and a drag on it both scroll. */
+  .vtabs #tabs::-webkit-scrollbar { width:8px; }
+  .vtabs #tabs::-webkit-scrollbar-track { background:transparent; }
+  .vtabs #tabs::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:8px; background:color-mix(in srgb,var(--ink) 22%,transparent); background-clip:padding-box; }
+  .vtabs #tabs::-webkit-scrollbar-thumb:hover { background:color-mix(in srgb,var(--ink) 38%,transparent); background-clip:padding-box; }
+  .vtabs .tab { flex:0 0 var(--vh,36px); height:var(--vh,36px); max-width:none; border-radius:10px; box-shadow:inset 3px 0 0 var(--g,transparent); animation-name:open-side; transition:background .15s,box-shadow .15s; }
   /* Side tabs are stacked, so they open by height, the reverse of how they close. */
   @keyframes open-side { from { flex-basis:0; height:0; margin-bottom:-4px; opacity:0; } }
-  .vtabs .tab.on { box-shadow:var(--shadow); font-weight:500; }
+  .vtabs .tab.on { box-shadow:var(--shadow),inset 3px 0 0 var(--g,var(--accent)); font-weight:500; }
   .vtabs .tab:not(.on):not(:hover) .x { visibility:hidden; }
-  .vtabs #tabs .add { display:flex; flex:0 0 36px; align-items:center; gap:8px; width:100%; height:36px; padding:0 10px; border-radius:10px; opacity:.75; }
+  /* Settings: wider tabs, site icons, always-visible close buttons, New tab at the top. */
+  .vnoicon.vtabs .tab .logo { display:none; }
+  .vnoicon.vtabs .tab .name { padding-left:10px; }
+  .vclose.vtabs .tab .x, .vclose.vtabs .tab:not(.on):not(:hover) .x { visibility:visible; }
+  .vtop.vtabs #tabs .add { order:-1; }
+  .vtabs #tabs .add { display:flex; flex:0 0 var(--vh,36px); align-items:center; gap:8px; width:100%; height:var(--vh,36px); padding:0 10px; border-radius:10px; opacity:.75; }
   .vtabs #tabs .add::after { content:"New tab"; }
-  .vtabs nav { height:52px; margin-left:220px; padding:0 144px 0 8px; }
+  .vtabs nav { height:52px; margin-left:var(--sw,220px); padding:0 144px 0 8px; }
   .vtabs nav input { height:36px; border-radius:10px; }
-  .vtabs #bar { margin-left:220px; }
+  .vtabs #bar { margin-left:var(--sw,220px); }
   .vtabs #tabs .win { position:fixed; top:10px; right:0; }
   .vtabs #tabs .win button { height:32px; }
   .mac #tabs { padding-left:78px; }
@@ -194,7 +204,7 @@
   .mac.vtabs nav { margin-left:220px; padding:0 8px; background:var(--frame); }
   .mac.vtabs #bar { margin-left:220px; background:var(--frame); }
   /* Fills the gap the page's rounded corner leaves. */
-  .mac.vtabs body::after { content:""; position:fixed; left:220px; top:52px; width:12px; height:12px; pointer-events:none; background:radial-gradient(circle at 100% 100%,transparent 11.5px,var(--frame) 12px); }
+  .mac.vtabs body::after { content:""; position:fixed; left:var(--sw,220px); top:52px; width:12px; height:12px; pointer-events:none; background:radial-gradient(circle at 100% 100%,transparent 11.5px,var(--frame) 12px); }
   .mac.vtabs:has(#bar:not([hidden])) body::after { top:84px; }
   /* Saved passwords need Windows. */
   .nopw [data-sub="pass"], .nopw [data-c="savepdf"] { display:none; }
@@ -272,6 +282,7 @@
   $('q').oninput = drawHistory;
   const fq = $('fq'), [prev, next, shut_] = $('finder').querySelectorAll('button');
   const hop = d => fq.value && send('findstep:' + d + ',' + fq.value);
+  window.findStep = d => hop(d);
   window.openFind = text => { $('finder').hidden = false; if (text) fq.value = text; fq.focus(); fq.select(); send('findin:' + fq.value); };
   window.closeFind = () => { $('finder').hidden = true; $('fn').textContent = ''; };
   window.found = ([at, of]) => { $('fn').textContent = fq.value ? at + '/' + of : ''; };
@@ -294,6 +305,8 @@
   addEventListener('keydown', e => { if (e.key === 'Escape') send('closemenu'); });
   if (!window.POPUP) addEventListener('mousedown', e => {
     if (!e.target.closest('#dots, #dl, #key, #info, #ext, #pins')) send('closemenu');
+    // A press on the tab list's scroll bar moves the scroll bar, never the window.
+    if (window.V && e.target === strip && e.offsetX >= strip.clientWidth) return;
     if ((e.target === strip || (window.V && (e.target === document.body || e.target.matches('nav')))) && e.button === 0) send(e.detail === 2 ? 'max' : 'drag');
   });
   // Submenus open beside the menu. A short delay lets the mouse cross other rows on the way there.
@@ -333,6 +346,7 @@
     const t = document.createElement('textarea');
     t.value = value; document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
   }
+  window.copyText = copy;
   $('copy').onclick = () => {
     copy(here);
     send('closemenu');
@@ -366,6 +380,12 @@
     $('bar').hidden = cfg.bookbar !== 'on';
     window.V = !window.POPUP && !window.PAGE && cfg.vtabs === 'on';
     document.documentElement.classList.toggle('vtabs', window.V);
+    // Vertical tab settings: width, tab size, icons, close buttons and where New tab sits.
+    root.setProperty('--sw', Math.min(420, Math.max(140, parseInt(cfg.vtabsw, 10) || 220)) + 'px');
+    root.setProperty('--vh', ({ small: '30px', large: '44px' })[cfg.vtabsize] || '36px');
+    document.documentElement.classList.toggle('vnoicon', cfg.vtabsfav === 'off');
+    document.documentElement.classList.toggle('vclose', cfg.vtabsclose === 'on');
+    document.documentElement.classList.toggle('vtop', cfg.vtabsnew === 'on');
     $('bar').replaceChildren(...marks.map(([t, u]) => button(t || u, u, 'go:' + u, '')));
     const web = !!url && !url.startsWith('rusty:'), saved = web && marks.some(m => m[1] === url);
     $('star').classList.toggle('on', saved);

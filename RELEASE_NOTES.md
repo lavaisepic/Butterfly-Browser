@@ -1,35 +1,44 @@
-## Butterfly 1.0.8
+## Butterfly 1.1.0
 
-The full macOS menu bar, with all the menus other browsers have.
+A fuller macOS menu bar, a vertical tab sidebar you can shape, and no password or autofill items on macOS.
 
 ### Downloads
 
-- **Windows:** [ButterflySetup.exe](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.8/ButterflySetup.exe) — run it to install. No admin rights needed.
-- **macOS (Intel and Apple silicon):** [Butterfly-Mac.zip](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.8/Butterfly-Mac.zip) — one universal app.
-- **Linux:** [Butterfly-Linux.tar.gz](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.8/Butterfly-Linux.tar.gz) — unpack it and run `butterfly`.
+- **Windows:** [ButterflySetup.exe](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.1.0/ButterflySetup.exe) — run it to install. No admin rights needed.
+- **macOS (Intel and Apple silicon):** [Butterfly-Mac.zip](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.1.0/Butterfly-Mac.zip) — one universal app.
+- **Linux:** [Butterfly-Linux.tar.gz](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.1.0/Butterfly-Linux.tar.gz) — unpack it and run `butterfly`.
 
 ### What's new
 
-**Full macOS menu bar**
-- The menu bar now has **Butterfly, File, Edit, View, History, Bookmarks, Tabs, Window and Help**, like other browsers. Before, it only had Butterfly, File and Edit.
-- **File:** New Window, New Private Window, Reopen Closed Tab, Close Window, Print.
-- **Edit:** Undo, Redo, Cut, Copy, Paste, Select All, Find, Focus Address Bar.
-- **View:** Back, Forward, Reload Page, Home, Zoom In, Zoom Out, Actual Size, Enter Full Screen.
-- **History:** Show All History.
-- **Bookmarks:** Bookmark This Page.
-- **Tabs:** New Tab, Close Tab, Next Tab, Previous Tab.
+**macOS menu bar: more of what other browsers have**
+- **Butterfly:** About Butterfly, Check for Updates…, What's New…, Settings… (Cmd+,), Welcome…, Services, Hide Butterfly, Hide Others, Show All, Quit Butterfly.
+- **File:** New Window, New Tab, New Private Window, Reopen Closed Tab, Open Address…, Close Tab, Close Window, Print….
+- **Edit:** Undo, Redo, Cut, Copy, Paste, Select All, Find on Page…, Find Next, Find Previous.
+- **View:** Show Tabs in Sidebar, Back, Forward, Reload Page, Home, Zoom In, Zoom Out, Actual Size, Web Inspector, JavaScript Console, Inspect Element, Enter Full Screen.
+- **History:** Show All History, Downloads, Clear History….
+- **Bookmarks:** Bookmark This Page, Bookmark All Tabs, Show Bookmarks Bar.
+- **Tabs:** Next Tab, Previous Tab, Duplicate Tab, Copy Address, Close Other Tabs, Close Tabs Above, Close Tabs Below.
 - **Window:** Minimize, Zoom, Bring All to Front.
-- **Help:** Keyboard Shortcuts.
-- Every menu item works with its keyboard shortcut.
+- **Help:** Keyboard Shortcuts, Send Feedback…, Butterfly on GitHub.
+- These new commands work on Windows too, from the Butterfly menu where they fit.
 
-**Still included from 1.0.7**
-- Butterfly's right-click menu works on every website on macOS and Linux, including inside frames.
-- **Inspect element** is in the right-click menu on all platforms.
-- The macOS full-screen toolbar moves down when the menu bar slides over it.
-- Fixed Check for updates, fingerprinting protection, custom search address and macOS update install.
+**Vertical tabs: fixed scroll bar and more settings**
+- Dragging the sidebar scroll bar now scrolls the tabs. It no longer moves the window.
+- The scroll bar is thin and blends in. It shows only when there are many tabs.
+- New settings in Settings → Appearance → Vertical tabs:
+  - **Sidebar width:** Narrow, Normal, Wide or Extra wide.
+  - **Tab size:** Small, Normal or Large.
+  - **Show site icons.**
+  - **Always show close buttons.**
+  - **New tab button at the top.**
+- The active side tab has a clearer outline, and tabs fade their background on hover.
+
+**macOS: nothing about password saving or autofill**
+- The Passwords and autofill items, the save-password prompt, the saved-password list and the autofill script are now off on macOS. They stay on Windows only.
+- The macOS Settings page no longer has an Autofill pane.
 
 ### Updating
 
-If you have 1.0.7 or older, Butterfly checks GitHub when it opens and will offer this update. You can also press Check for updates in Settings → About Butterfly, or install the file above.
+If you have 1.0.8 or older, Butterfly checks GitHub when it opens and will offer this update. You can also press Check for updates in Settings → About Butterfly, or install the file above.
 
 **Full list of changes:** https://github.com/lavaisepic/Butterfly-Browser/commits/main

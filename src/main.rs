@@ -41,11 +41,16 @@ const BAR: f64 = 84.0;
 /// How long the old page stays underneath while the next one paints.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(150);
 static BOOKBAR: AtomicBool = AtomicBool::new(false);
-/// Toolbar height, with or without the bookmarks bar.
+/// Width of the side tabs, from Settings.
 fn side() -> f64 {
-    if cfg!(any(windows, target_os = "macos")) && VTABS.load(Ordering::Relaxed) { 220.0 } else { 0.0 }
+    if cfg!(any(windows, target_os = "macos")) && VTABS.load(Ordering::Relaxed) {
+        VTABSW.load(Ordering::Relaxed).clamp(140, 420) as f64
+    } else {
+        0.0
+    }
 }
 static VTABS: AtomicBool = AtomicBool::new(false);
+static VTABSW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(220);
 thread_local!(static CLOSED: std::cell::RefCell<Vec<String>> = Default::default());
 /// Height of the rows above the page, without bookmarks. Vertical tabs need only one row.
 fn head() -> f64 {
@@ -770,7 +775,8 @@ if(done!==location.href&&p&&p.setPlaybackQualityRange){done=location.href;p.setP
 /// Butterfly's autofill dropdown, used by tabs and the sign-in window. Empty when it is
 /// turned off and in private windows.
 fn autofill_script(cfg: &Value) -> String {
-    if private() || text(cfg, "fill", "on") != "on" {
+    // Autofill belongs to the Windows password manager. Other systems never collect it.
+    if !cfg!(windows) || private() || text(cfg, "fill", "on") != "on" {
         return String::new();
     }
     let accent = serde_json::json!(text(cfg, "accent", "#3a76e0"));
@@ -2333,6 +2339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", engine_state(&load_cfg()));
     BOOKBAR.store(text(&load_cfg(), "bookbar", "off") == "on", Ordering::Relaxed);
     VTABS.store(text(&load_cfg(), "vtabs", "off") == "on", Ordering::Relaxed);
+    VTABSW.store(text(&load_cfg(), "vtabsw", "220").parse::<u32>().unwrap_or(220).clamp(140, 420), Ordering::Relaxed);
 
     if let Some(url) = std::env::args().find_map(|a| a.strip_prefix("--app=").filter(|u| app_url(u)).map(str::to_string)) {
         return run_app(url);
@@ -2683,6 +2690,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         result = toolbar.focus().and_then(|_| toolbar.evaluate_script("document.getElementById('url').focus()"));
                         String::new()
                     }
+                    "closeothers" | "closeabove" | "closebelow" | "dupe" | "copyaddr" | "markall" | "vtabs" | "findnext" | "findprev" => k.clone(),
+                    "inspect" | "jsconsole" | "inspectel" => "devtools".to_string(),
+                    "clearhistory" => "clear:h:0".to_string(),
+                    "welcome" => "show:welcome".to_string(),
+                    "updates" | "shortcuts" => "show:about".to_string(),
+                    "whatsnew" => "open:https://github.com/lavaisepic/Butterfly-Browser/releases".to_string(),
+                    "github" => "open:https://github.com/lavaisepic/Butterfly-Browser".to_string(),
+                    "feedback" => "open:https://github.com/lavaisepic/Butterfly-Browser/issues".to_string(),
+                    "bookbar" => format!("set:bookbar={}", if text(&cfg, "bookbar", "off") == "on" { "off" } else { "on" }),
                     "r" | "reload" => "reload".to_string(),
                     "back" | "forward" | "home" => k.clone(),
                     "private" => "private".to_string(),
@@ -3213,6 +3229,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         store(&cfg);
                         redraw = true;
                     }
+                    // Closes every tab except the one on screen.
+                    "closeothers" => {
+                        let keep = tabs[active].id;
+                        if !private() {
+                            for t in tabs.iter().filter(|t| t.id != keep && !t.url.is_empty()) {
+                                CLOSED.with(|c| c.borrow_mut().push(t.url.clone()));
+                            }
+                        }
+                        tabs.retain(|t| t.id == keep);
+                        views.retain(|v| v.0 == keep);
+                        active = 0;
+                        switch = true;
+                    }
+                    "closeabove" | "closebelow" => {
+                        let (from, to) = if name == "closeabove" { (0, active) } else { (active + 1, tabs.len()) };
+                        let removed: Vec<u32> = tabs[from..to].iter().map(|t| t.id).collect();
+                        if !private() {
+                            for t in &tabs[from..to] {
+                                if !t.url.is_empty() {
+                                    CLOSED.with(|c| c.borrow_mut().push(t.url.clone()));
+                                }
+                            }
+                        }
+                        tabs.drain(from..to);
+                        views.retain(|v| !removed.contains(&v.0));
+                        active = if name == "closeabove" { 0 } else { active };
+                        switch = true;
+                    }
+                    "dupe" => {
+                        let mut copy = Tab::new(next_id, &tabs[active].url);
+                        copy.title = tabs[active].title.clone();
+                        copy.group = tabs[active].group;
+                        next_id += 1;
+                        tabs.insert(active + 1, copy);
+                        active += 1;
+                        switch = true;
+                    }
+                    "copyaddr" => {
+                        let url = tabs[active].url.clone();
+                        if !url.is_empty() {
+                            result = toolbar.evaluate_script(&format!("window.copyText&&copyText({})", serde_json::json!(url)));
+                        }
+                    }
+                    "markall" => {
+                        cfg = load_cfg();
+                        let mut marks = cfg["marks"].as_array().cloned().unwrap_or_default();
+                        for t in tabs.iter().filter(|t| is_web(&t.url) && internal(&t.url).is_none()) {
+                            if !marks.iter().any(|m| m[1] == t.url.as_str()) {
+                                marks.push(serde_json::json!([t.title, t.url]));
+                            }
+                        }
+                        cfg["marks"] = marks.into();
+                        store(&cfg);
+                        redraw = true;
+                    }
+                    "vtabs" => {
+                        cfg = load_cfg();
+                        let on = text(&cfg, "vtabs", "off") != "on";
+                        cfg["vtabs"] = if on { "on" } else { "off" }.into();
+                        VTABS.store(on, Ordering::Relaxed);
+                        store(&cfg);
+                        (arrange, redraw) = (true, true);
+                    }
+                    "findnext" | "findprev" => {
+                        let step = if name == "findnext" { 1 } else { -1 };
+                        menu = false;
+                        arrange = true;
+                        result = toolbar.focus().and_then(|_| toolbar.evaluate_script(&format!("window.findStep&&findStep({step})")));
+                    }
                     "suggest" => {
                         let now = load_cfg();
                         if !private() && text(&now, "suggest", "on") == "on" {
@@ -3373,6 +3458,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 if k == "vtabs" {
                                     VTABS.store(v == "on", Ordering::Relaxed);
+                                }
+                                if k == "vtabsw" {
+                                    VTABSW.store(v.parse::<u32>().unwrap_or(220).clamp(140, 420), Ordering::Relaxed);
                                 }
                                 #[cfg(any(windows, target_os = "linux"))]
                                 if k == "autostart" {
@@ -3559,7 +3647,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::UserEvent(Msg::Ask(site)) => {
                 let here = passwords::origin(&tabs[active].url);
-                if !menu && asked != tabs[active].url && here.as_ref() == Some(&site) && passwords::load().unwrap_or_default().iter().any(|l| l.0 == site) {
+                if cfg!(windows) && !menu && asked != tabs[active].url && here.as_ref() == Some(&site) && passwords::load().unwrap_or_default().iter().any(|l| l.0 == site) {
                     asked = tabs[active].url.clone();
                     section = "pw".to_string();
                     (menu, arrange, redraw) = (true, true, true);
@@ -3943,7 +4031,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::json!(section)
             );
             let site = passwords::origin(&tabs[active].url);
-            let names: Vec<String> = passwords::load().unwrap_or_default().into_iter().filter(|l| Some(&l.0) == site.as_ref()).map(|l| l.1).collect();
+            // Saved passwords need Windows. Other systems show nothing about them.
+            let names: Vec<String> = if cfg!(windows) {
+                passwords::load().unwrap_or_default().into_iter().filter(|l| Some(&l.0) == site.as_ref()).map(|l| l.1).collect()
+            } else {
+                Vec::new()
+            };
             let key = format!(";setExtensions({});setOffer({});setKey({},{},{},{});{}", serde_json::json!((!private()).then_some(&extensions)), serde_json::json!(offer), serde_json::json!(pending.as_ref().map(|l| &l.0)), serde_json::json!(names), serde_json::json!(pending.as_ref().map(|l| &l.1)), serde_json::json!(pending.as_ref().map(|l| &l.2)), dl_script(&downloads));
             let (back, forward) = views.iter().find(|v| v.0 == tabs[active].id).map_or((false, false), |v| history(&v.1));
             let reload = !tabs[active].url.is_empty() && internal(&tabs[active].url).is_none();

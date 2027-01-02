@@ -55,6 +55,11 @@
     homebtn: ['Home button', '', onoff('on')],
     bookbar: ['Bookmarks bar', '', onoff('off')],
     vtabs: ['Vertical tabs', '', onoff('off')],
+    vtabsw: ['Sidebar width', 'Vertical tabs only', pick('220', ['180', 'Narrow'], ['220', 'Normal'], ['260', 'Wide'], ['300', 'Extra wide'])],
+    vtabsize: ['Tab size', 'Vertical tabs only', pick('normal', ['small', 'Small'], ['normal', 'Normal'], ['large', 'Large'])],
+    vtabsfav: ['Show site icons', 'Vertical tabs only', onoff('on')],
+    vtabsclose: ['Always show close buttons', 'Vertical tabs only', onoff('off')],
+    vtabsnew: ['New tab button at the top', 'Vertical tabs only', onoff('off')],
     clock: ['Clock on new tab', 'Applies to new tabs', onoff('off')],
     links: ['Shortcuts on new tab', 'Applies to new tabs', onoff('on')],
     zoom: ['Page zoom', '', pick('1.0', ...[0.5, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.5, 1.8, 2, 2.5, 3].map(z => [z.toFixed(1), Math.round(z * 100) + '%']))],
@@ -154,9 +159,10 @@
   link.setAttribute('aria-label', 'Chrome Web Store link');
   const addLink = button('Add', () => { if (link.value.trim()) { send('addstore:' + link.value.trim()); notice('Downloading…'); link.value = ''; } });
   // Saved passwords need Windows.
-  const mac = navigator.platform.startsWith('Mac') || navigator.platform.startsWith('Linux');
+  const noPw = navigator.platform.startsWith('Mac');
+  const mac = noPw || navigator.platform.startsWith('Linux');
   const linux = navigator.platform.startsWith('Linux');
-  const VERSION = window.VERSION || '1.0.8';
+  const VERSION = window.VERSION || '1.1.0';
   let currentCfg = {};
   // Asks for the search address when "Custom" is picked, in any pane.
   function askSearchUrl(select) {
@@ -220,10 +226,10 @@
   }
   const panes = [
     ['rec', 'Recommended', 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', [...group('Make it yours', 'theme', 'accent', 'bookbar', 'vtabs', 'search'), ...group('Make it faster', 'saver', 'gpu', 'keep', 'ads', restart()), ...group('Finish setting up', act('Default browser', 'Open links from other apps in Butterfly', 'Make default', 'default'))]],
-    ['passwords', mac ? 'Autofill' : 'Passwords and autofill', 'M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 12h9M18 12v3M21 12v3', mac ? [card('fill')] : [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
+    noPw ? null : ['passwords', mac ? 'Autofill' : 'Passwords and autofill', 'M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 12h9M18 12v3M21 12v3', mac ? [card('fill')] : [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
     ['privacy', 'Privacy and security', 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', [...group('Protection', 'tracking', 'ads', 'fingerprint', 'popups', 'js', act('Private window', 'No history is kept', 'Open', 'private')), ...group('History', 'remember', 'clearexit'), ...group('Site permissions', 'camera', 'mic', 'location', 'notifications'), ...group('Delete browsing data', clearBox('h', 'Browsing history', 1), clearBox('c', 'Cookies and cache (signs you out)'), clearBox('d', 'Download list'), row('History from', '', range), row('', '', wipe))]],
     ['speed', 'Performance', 'M4 18a9 9 0 1 1 16 0M12 14l4-4', [card('spinner', 'saver', 'keep', 'fewer', 'gpu', 'smooth', act('Memory use', 'Shows what each tab and extension is using', 'View', 'taskman'), restart())]],
-    ['look', 'Appearance', 'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.5 3-4 0-5-4-9-9-9zM7.5 11h.01M10 7.5h.01M15 7.5h.01', [...group('Colours', 'theme', 'accent', 'forcedark'), ...group('Toolbar and new tab', 'homebtn', 'bookbar', 'vtabs', 'clock', 'links'), ...group('Size and motion', 'zoom', 'motion')]],
+    ['look', 'Appearance', 'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.5 3-4 0-5-4-9-9-9zM7.5 11h.01M10 7.5h.01M15 7.5h.01', [...group('Colours', 'theme', 'accent', 'forcedark'), ...group('Toolbar and new tab', 'homebtn', 'bookbar', 'vtabs', 'clock', 'links'), ...group('Vertical tabs', 'vtabsw', 'vtabsize', 'vtabsfav', 'vtabsclose', 'vtabsnew'), ...group('Size and motion', 'zoom', 'motion')]],
     ['search', 'Search engine', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', [card('search', 'searchurl', 'suggest')]],
     ['default', 'Default browser', 'M3 5h18v14H3zM3 9h18', [card(act('Make Butterfly your default browser', 'Opens Windows settings. Choose Butterfly there', 'Make default', 'default'))]],
     ['start', 'On startup', 'M12 3v9M7 6a8 8 0 1 0 10 0', [card('onstart', 'startpages', act('Use the pages open now', '', 'Use current pages', 'usecurrent'), 'autostart')]],
