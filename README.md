@@ -4,19 +4,20 @@
 
 # Butterfly Browser
 
-### A fast, private, lightweight browser for Windows and macOS.
+### A fast, private, lightweight browser for Windows, macOS and Linux.
 
 Built in Rust. Small download. Low memory. No bloat. No tracking.
 
 [![Version](https://img.shields.io/github/v/release/lavaisepic/Butterfly-Browser?style=for-the-badge&label=version&color=3a76e0)](https://github.com/lavaisepic/Butterfly-Browser/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/lavaisepic/Butterfly-Browser/total?style=for-the-badge&color=9b5de5)](https://github.com/lavaisepic/Butterfly-Browser/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-22a565?style=for-the-badge)](#-download)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-22a565?style=for-the-badge)](#-download)
 [![Made with Rust](https://img.shields.io/badge/made%20with-Rust-e8710a?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
 <br>
 
 [**⬇ Download for Windows**](https://github.com/lavaisepic/Butterfly-Browser/releases/latest/download/ButterflySetup.exe) &nbsp;•&nbsp;
 [**⬇ Download for macOS**](https://github.com/lavaisepic/Butterfly-Browser/releases/latest/download/Butterfly-Mac.zip) &nbsp;•&nbsp;
+[**⬇ Download for Linux**](https://github.com/lavaisepic/Butterfly-Browser/releases/latest/download/Butterfly-Linux.tar.gz) &nbsp;•&nbsp;
 [**📦 All releases**](https://github.com/lavaisepic/Butterfly-Browser/releases)
 
 </div>
@@ -30,6 +31,7 @@ Butterfly is a real, everyday browser that stays out of your way. It does not co
 | | |
 |---|---|
 | 🪶 **Lightweight** | The Windows installer is about 3 MB. No bundled toolbars, no background services, no telemetry. |
+| 💻 **Every desktop** | One code base for Windows and Linux (WebView2 / WebKitGTK), plus a universal Mac app for Intel and Apple silicon. |
 | 🛡️ **Private by default** | Block ads and trackers, tracking prevention, a private window, and easy delete-data tools. |
 | ⚡ **Fast** | Native Rust core. Hardware acceleration, memory saver and smart tab sleeping. |
 | 🧩 **Your extensions** | Add extensions straight from the Chrome Web Store, or load them from a folder. |
@@ -57,7 +59,24 @@ Get the latest version from the [**Releases page**](https://github.com/lavaisepi
 1. Unzip `Butterfly-Mac.zip` and move `Butterfly.app` to Applications.
 2. Open Butterfly. If macOS warns about an app from the internet, right-click `Butterfly.app` and choose **Open**.
 
-> The macOS build is for Apple silicon Macs. It updates itself from the same release zip.
+> The macOS build is one universal app. It runs on **Intel Macs** and on **Apple silicon** Macs. It updates itself from the same release zip.
+
+### Linux
+[**Download Butterfly-Linux.tar.gz**](https://github.com/lavaisepic/Butterfly-Browser/releases/latest/download/Butterfly-Linux.tar.gz)
+
+1. Install the WebKitGTK runtime:
+   - Ubuntu / Debian: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0`
+   - Fedora: `sudo dnf install webkit2gtk4.1 gtk3`
+   - Arch: `sudo pacman -S webkit2gtk-4.1 gtk3`
+2. Unpack and install:
+   ```sh
+   tar -xzf Butterfly-Linux.tar.gz
+   mkdir -p ~/.local/bin
+   mv butterfly ~/.local/bin/
+   ```
+3. Run `butterfly`.
+
+> The Linux build uses WebKitGTK, the engine behind GNOME Web. It works on X11 and Wayland. The tarball is built on Ubuntu 22.04 and needs glibc 2.35 or newer.
 
 ---
 
@@ -154,7 +173,24 @@ cd Butterfly-Browser
 chmod +x build-mac.sh
 ./build-mac.sh
 ```
-This makes `target/Butterfly.app` and the release zip.
+This builds both Apple silicon and Intel versions, joins them into one universal app, and makes `target/Butterfly.app` and `Butterfly-Mac.zip`.
+
+### Linux
+Install the build packages first (Ubuntu / Debian):
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libssl-dev
+```
+Then build:
+```sh
+git clone https://github.com/lavaisepic/Butterfly-Browser.git
+cd Butterfly-Browser
+chmod +x build-linux.sh
+./build-linux.sh
+```
+This makes `target/release/butterfly` and `dist/Butterfly-Linux.tar.gz`.
+
+### All platforms at once
+Every push to `main` builds Windows, Linux, Intel Mac and Apple silicon Mac in GitHub Actions. Pushing a tag like `v1.0.3` also uploads the files to that GitHub release.
 
 ---
 
@@ -175,8 +211,9 @@ src/
   context.rs     right-click menu
   drag.rs        tab drag, window drag
   store.rs       Chrome Web Store extension download
-  win.rs         Windows window helpers
-  mac.rs         macOS window helpers
+  win.rs         Windows helpers
+  mac.rs         macOS helpers
+build-linux.sh   Linux build script
 assets/          app icon (png, ico, icns)
 installer.iss    Windows installer script
 build.bat        Windows build script
@@ -200,7 +237,9 @@ Search suggestions are optional and can be turned off in Settings. They are alwa
 
 **Is Butterfly free?** Yes. Download it, use it, share it.
 
-**Does it work on Linux?** Not right now. Butterfly is built for Windows and macOS.
+**Does it work on Linux?** Yes. Download the Linux tarball. A few Windows-only extras (the password manager, ad-list extensions and page-as-app install) are not in the Linux build yet.
+
+**Does it run on Intel Macs?** Yes. The Mac download contains both Intel and Apple silicon code in one app.
 
 **Something is broken.** Open an [issue](https://github.com/lavaisepic/Butterfly-Browser/issues) with what you did, what you expected and what happened.
 
