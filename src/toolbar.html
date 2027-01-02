@@ -189,8 +189,10 @@
   .mac nav, .mac #bar { background:var(--base); }
   /* Mac: room for the traffic lights, and a see-through page area so suggestions don't blank the site. */
   html.mac.vtabs, .mac.vtabs body { background:transparent; }
-  .mac.vtabs #tabs { padding-top:40px; }
-  .mac.vtabs nav { padding-right:8px; }
+  /* Side tabs: the traffic lights sit over the sidebar, not over the top row. */
+  .mac.vtabs #tabs { padding:40px 10px 12px; }
+  .mac.vtabs nav { margin-left:220px; padding:0 8px; background:var(--frame); }
+  .mac.vtabs #bar { margin-left:220px; background:var(--frame); }
   /* Fills the gap the page's rounded corner leaves. */
   .mac.vtabs body::after { content:""; position:fixed; left:220px; top:52px; width:12px; height:12px; pointer-events:none; background:radial-gradient(circle at 100% 100%,transparent 11.5px,var(--frame) 12px); }
   .mac.vtabs:has(#bar:not([hidden])) body::after { top:84px; }

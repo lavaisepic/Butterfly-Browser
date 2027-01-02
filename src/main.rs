@@ -13,6 +13,12 @@ mod drag;
 mod win;
 #[cfg(windows)]
 mod context;
+#[cfg(not(windows))]
+mod menu;
+#[cfg(windows)]
+use context as ctxmenu;
+#[cfg(not(windows))]
+use menu as ctxmenu;
 mod ask;
 mod update;
 #[cfg(target_os = "macos")]
@@ -223,6 +229,21 @@ enum Msg {
     Folder(std::path::PathBuf),
     /// (address, title, icon addresses as JSON)
     Install(String, String, String),
+    /// A page asked for Butterfly's own right-click menu (macOS and Linux).
+    #[cfg(not(windows))]
+    ContextReq(String),
+}
+
+/// What a pick from Butterfly's own right-click menu asks for.
+#[allow(dead_code)]
+enum CtxAct {
+    Nothing,
+    Print,
+    Command(String),
+    Open(String),
+    CopyLink(String),
+    SelectAll,
+    Devtools,
 }
 
 /// A sender that says which window or tab is talking.
@@ -443,12 +464,25 @@ fn focus_front(wins: &[drag::Win]) {
     }
 }
 
+/// How far the top of the window is covered by the system in full screen.
+/// Only macOS puts the menu bar and title bar over the content.
+#[cfg(target_os = "macos")]
+fn top_pad(window: &Window) -> f64 {
+    mac::top_inset(window)
+}
+#[cfg(not(target_os = "macos"))]
+fn top_pad(_: &Window) -> f64 {
+    0.0
+}
+
 /// The toolbar, made taller while suggestions hang below it.
 fn toolbar_area(window: &Window, drop: f64) -> Rect {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let pad = top_pad(window);
+    let room = (size.height - pad).max(0.0);
     Rect {
-        position: dpi::LogicalPosition::new(0.0, 0.0).into(),
-        size: dpi::LogicalSize::new(size.width, if side() > 0.0 { size.height } else { drop.min(size.height).max(bar()) }).into(),
+        position: dpi::LogicalPosition::new(0.0, pad).into(),
+        size: dpi::LogicalSize::new(size.width, if side() > 0.0 { room } else { drop.min(room).max(bar()) }).into(),
     }
 }
 
@@ -623,13 +657,13 @@ fn round_corner(view: &WebView, scale: f64, size: Option<(f64, f64)>) -> windows
 /// Areas for the toolbar and the page.
 fn layout(window: &Window) -> (Rect, Rect) {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let rect = |y: f64, h: f64| Rect {
-        position: dpi::LogicalPosition::new(0.0, y).into(),
-        size: dpi::LogicalSize::new(size.width, h).into(),
+    let pad = top_pad(window);
+    let top = bar() + pad;
+    let mut page = Rect {
+        position: dpi::LogicalPosition::new(side(), top).into(),
+        size: dpi::LogicalSize::new((size.width - side()).max(0.0), (size.height - top).max(0.0)).into(),
     };
-    let mut page = rect(bar(), (size.height - bar()).max(0.0));
-    page.position = dpi::LogicalPosition::new(side(), bar()).into();
-    page.size = dpi::LogicalSize::new((size.width - side()).max(0.0), (size.height - bar()).max(0.0)).into();
+    page.position = dpi::LogicalPosition::new(side(), top).into();
     (toolbar_area(window, 0.0), page)
 }
 
@@ -883,6 +917,10 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
         .with_initialization_script(if cfg!(target_os = "macos") { NEW_TABS } else { "" })
         .with_initialization_script(if cfg!(target_os = "macos") && text(cfg, "saver", "on") == "on" { SMALL_VIDEO } else { "" })
         .with_ipc_handler(move |req| {
+            #[cfg(not(windows))]
+            if let Some(msg) = ctx_request(req.body()) {
+                let _ = keys.send_event(msg);
+            }
             if let Some(k) = req.body().strip_prefix("key:") {
                 // A page can forge this, so it can't open windows faster than one a second.
                 if k != "n" || may_open_window() {
@@ -1011,6 +1049,21 @@ fn extra() -> bool {
     std::env::args().len() > 1
 }
 
+/// Asks Butterfly for its own right-click menu. Typing fields keep the system menu,
+/// so Cut, Copy and Paste still work.
+#[allow(dead_code)]
+const CTX: &str = r#"if(!window.POPUP&&window.ipc&&window.top===window.self&&!window.__bfctx){window.__bfctx=1;addEventListener('contextmenu',e=>{const t=e.target;const ed=t&&(t.isContentEditable||t.closest&&t.closest('input,textarea,[contenteditable=""],[contenteditable="true"]'));if(ed)return;e.preventDefault();const a=t.closest&&t.closest('a[href]');let link='';try{link=a&&/^(https?|mailto):/i.test(a.href)?a.href:''}catch(x){}window.ipc.postMessage('ctxreq:'+JSON.stringify({x:e.clientX,y:e.clientY,link}));},true)}"#;
+
+/// A page's right-click request. Only macOS and Linux use it; Windows asks the engine.
+fn ctx_request(body: &str) -> Option<Msg> {
+    let _ = body;
+    #[cfg(not(windows))]
+    if let Some(data) = body.strip_prefix("ctxreq:").filter(|d| d.len() < 2000) {
+        return Some(Msg::ContextReq(data.to_string()));
+    }
+    None
+}
+
 /// Clicking or pressing Escape in a page closes the menu.
 const AWAY: &str = "addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='F11'){e.preventDefault();window.ipc.postMessage('key:full')}},true);addEventListener('mousedown',e=>{if(e.isTrusted)window.ipc.postMessage('key:away')},true);addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='Escape')window.ipc.postMessage('key:away')},true)";
 
@@ -1039,10 +1092,14 @@ fn ui(proxy: &Tx, setup: &str, html: &str) -> WebViewBuilder<'static> {
         .with_initialization_script(setup)
         .with_ipc_handler(move |req| {
             let body = req.body();
-            let _ = commands.send_event(match body.strip_prefix("key:") {
-                Some(k) => Msg::Key(k.to_string()),
-                None => Msg::Command(body.clone()),
-            });
+            let msg = match ctx_request(body) {
+                Some(msg) => msg,
+                None => match body.strip_prefix("key:") {
+                    Some(k) => Msg::Key(k.to_string()),
+                    None => Msg::Command(body.clone()),
+                },
+            };
+            let _ = commands.send_event(msg);
         })
 }
 
@@ -1074,11 +1131,12 @@ fn place(window: &Window, pop: &Window, left: Option<f64>) {
     let left = left.map(|l| l + side());
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);
+    let pad = top_pad(window);
     let width = if left.is_some() { 348.0 } else { MENU };
     let x = left.unwrap_or(size.width - MENU);
-    pop.set_inner_size(LogicalSize::new(width, (size.height - head()).clamp(200.0, 700.0)));
+    pop.set_inner_size(LogicalSize::new(width, (size.height - head() - pad).clamp(200.0, 700.0)));
     if let Ok(at) = window.inner_position() {
-        pop.set_outer_position(dpi::PhysicalPosition::new(at.x + (x * scale) as i32, at.y + ((head() - 8.0) * scale) as i32));
+        pop.set_outer_position(dpi::PhysicalPosition::new(at.x + (x * scale) as i32, at.y + ((head() - 8.0 + pad) * scale) as i32));
     }
 }
 
@@ -1125,7 +1183,10 @@ fn open_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result
             "welcome" => include_str!("welcome.html"),
             _ => include_str!("toolbar.html"),
         };
-        let view = ui(proxy, &format!("window.PAGE='{name}';window.VERSION={}", serde_json::json!(env!("CARGO_PKG_VERSION"))), html)
+        let builder = ui(proxy, &format!("window.PAGE='{name}';window.VERSION={}", serde_json::json!(env!("CARGO_PKG_VERSION"))), html);
+        #[cfg(not(windows))]
+        let builder = builder.with_initialization_script(CTX);
+        let view = builder
             .with_background_color(backdrop(window, cfg))
             .with_bounds(layout(window).1)
             .build_as_child(window)?;
@@ -2378,14 +2439,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut downloads: Vec<Download> = Vec::new();
     let mut told = std::time::Instant::now();
     // macOS doesn't say when a page starts or stops making sound, so look once a second.
+    // The same timer watches the full-screen title bar, which can slide over the toolbar.
     #[cfg(target_os = "macos")]
     let mut sounding: Vec<u32> = Vec::new();
+    #[cfg(target_os = "macos")]
+    let mut beat: u32 = 0;
+    #[cfg(target_os = "macos")]
+    let mut insets: Vec<(u32, f64)> = Vec::new();
     #[cfg(target_os = "macos")]
     {
         let clock = proxy.clone();
         std::thread::spawn(move || {
             while clock.send_event(Msg::Tick).is_ok() {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::thread::sleep(std::time::Duration::from_millis(120));
             }
         });
     }
@@ -2453,12 +2519,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Only redraw when the answer changes.
         #[cfg(target_os = "macos")]
         if let Event::UserEvent(Msg::Tick) = event {
-            let mut now: Vec<u32> = wins.iter().flat_map(|w| &w.views).filter(|v| playing(&v.1)).map(|v| v.0).collect();
-            now.sort_unstable();
-            if now != sounding {
-                sounding = now;
-                for w in &wins {
-                    let _ = proxy.send_event(Msg::From(w.key, Box::new(Msg::Audio)));
+            beat = beat.wrapping_add(1);
+            if beat % 8 == 0 {
+                let mut now: Vec<u32> = wins.iter().flat_map(|w| &w.views).filter(|v| playing(&v.1)).map(|v| v.0).collect();
+                now.sort_unstable();
+                if now != sounding {
+                    sounding = now;
+                    for w in &wins {
+                        let _ = proxy.send_event(Msg::From(w.key, Box::new(Msg::Audio)));
+                    }
+                }
+            }
+            // In full screen the menu bar and title bar slide down over the toolbar.
+            // Move the toolbar and the page down while they are there.
+            for w in &wins {
+                let inset = mac::top_inset(&w.window);
+                let moved = match insets.iter_mut().find(|(key, _)| *key == w.key) {
+                    Some((_, old)) if (*old - inset).abs() < 0.5 => false,
+                    Some((_, old)) => {
+                        *old = inset;
+                        true
+                    }
+                    None => {
+                        insets.push((w.key, inset));
+                        inset > 0.0
+                    }
+                };
+                if moved {
+                    let _ = proxy.send_event(Msg::From(w.key, Box::new(Msg::Refresh(true))));
                 }
             }
             return;
@@ -3212,17 +3300,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             (menu, arrange, redraw) = (false, true, true);
                         }
                     }
-                    #[cfg(windows)]
                     "ctx" => {
-                        let pick = arg.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<i32>().ok()?)));
+                        let pick = arg.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b)));
                         if let Some((seq, command)) = pick {
                             // The page needs the keyboard back before it can copy or paste.
-                            let back = if context::from_toolbar() { Some(&toolbar) } else { page };
+                            let back = if ctxmenu::from_toolbar() { Some(&toolbar) } else { page };
                             if let Some(view) = back {
                                 result = view.focus();
                             }
-                            if context::choose(seq, command) {
-                                let _ = proxy.send_event(Msg::Command("print".into()));
+                            match ctxmenu::choose(seq, command) {
+                                Some(CtxAct::Print) => {
+                                    let _ = proxy.send_event(Msg::Command("print".into()));
+                                }
+                                Some(CtxAct::Command(name)) => {
+                                    let _ = proxy.send_event(Msg::Command(name));
+                                }
+                                Some(CtxAct::Open(url)) if is_web(&url) || url.starts_with("mailto:") => {
+                                    let _ = proxy.send_event(Msg::Open(url));
+                                }
+                                Some(CtxAct::CopyLink(url)) => {
+                                    if let Some(p) = page {
+                                        let js = format!("(function(){{var t=document.createElement('textarea');t.value={};t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();try{{document.execCommand('copy')}}catch(e){{}}t.remove()}})()", serde_json::json!(url));
+                                        result = p.evaluate_script(&js);
+                                    }
+                                }
+                                Some(CtxAct::SelectAll) => {
+                                    if let Some(p) = page {
+                                        result = p.evaluate_script("document.execCommand('selectAll')");
+                                    }
+                                }
+                                Some(CtxAct::Devtools) => {
+                                    if let Some(p) = page {
+                                        p.open_devtools();
+                                    }
+                                }
+                                _ => {}
                             }
                             (menu, arrange, redraw) = (false, true, true);
                         }
@@ -3366,6 +3478,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (menu, section) = (true, "ctx".to_string());
                     (arrange, redraw) = (true, true);
                 }
+            }
+            #[cfg(not(windows))]
+            Event::UserEvent(Msg::ContextReq(data)) => {
+                let v: Value = serde_json::from_str(&data).unwrap_or_default();
+                let (x, y) = (v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0));
+                let link = v["link"].as_str().filter(|l| is_web(l) || l.starts_with("mailto:")).unwrap_or("").to_string();
+                let web = !tabs[active].url.is_empty() && internal(&tabs[active].url).is_none();
+                let (back, forward) = views.iter().find(|v| v.0 == tabs[active].id).map_or((false, false), |v| history(&v.1));
+                let mut items: Vec<Value> = Vec::new();
+                items.push(serde_json::json!(["Back", "", "back", back, false, []]));
+                items.push(serde_json::json!(["Forward", "", "forward", forward, false, []]));
+                items.push(serde_json::json!(["Reload", "", "reload", !tabs[active].url.is_empty(), false, []]));
+                items.push(Value::Null);
+                if !link.is_empty() {
+                    items.push(serde_json::json!(["Open link in new tab", "", "openlink", true, false, []]));
+                    items.push(serde_json::json!(["Copy link address", "", "copylink", true, false, []]));
+                    items.push(Value::Null);
+                }
+                items.push(serde_json::json!(["Bookmark page...", "", "mark", web, false, []]));
+                items.push(serde_json::json!(["Select all", "", "selectall", true, false, []]));
+                items.push(Value::Null);
+                items.push(serde_json::json!(["Developer tools", "", "devtools", web || internal(&tabs[active].url).is_some(), false, []]));
+                // The click is relative to the page, which sits below the toolbar and beside side tabs.
+                let scale = window.scale_factor();
+                let origin = window.inner_position().unwrap_or(dpi::PhysicalPosition::new(0, 0));
+                let zoom = text(&cfg, "zoom", "1").parse::<f64>().unwrap_or(1.0);
+                let at = (origin.x + ((side() + x * zoom) * scale).round() as i32, origin.y + ((bar() + top_pad(&window) + y * zoom) * scale).round() as i32);
+                let _ = ctxmenu::open(key, at, items, link);
+                (menu, section, arrange, redraw) = (true, "ctx".to_string(), true, true);
             }
             Event::UserEvent(Msg::Prompt(seq)) => {
                 if ask::claim(seq, key) {
@@ -3707,14 +3848,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             menu &= shown;
-            #[cfg(windows)]
-            {
-                if section == "ctx" {
-                    menu &= context::is_open(key);
-                }
-                if !(menu && section == "ctx") {
-                    context::cancel(key);
-                }
+            if section == "ctx" {
+                menu &= ctxmenu::is_open(key);
+            }
+            if !(menu && section == "ctx") {
+                ctxmenu::cancel(key);
             }
             if section == "ask" {
                 menu &= ask::is_open(key);
@@ -3725,8 +3863,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some((view, pop)) = &popup {
                 if menu {
                     if section == "ctx" {
-                        #[cfg(windows)]
-                        if let Some(script) = context::place(&window, pop) {
+                        if let Some(script) = ctxmenu::place(&window, pop) {
                             result = result.and(view.evaluate_script(&script));
                         }
                     } else {

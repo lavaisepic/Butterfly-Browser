@@ -135,14 +135,16 @@ pub fn from_toolbar() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.from_toolbar))
 }
 
-/// True if the pick was "Print", which the caller has to do.
-pub fn choose(seq: u32, command: i32) -> bool {
-    let Some(print) = OPEN.with(|o| o.borrow().as_ref().filter(|open| open.seq == seq).map(|open| open.print == Some(command))) else {
-        return false;
-    };
+/// Says what the caller has to do for this pick. None if the engine carries it out itself.
+pub fn choose(seq: u32, command: &str) -> Option<CtxAct> {
+    let id = command.parse::<i32>().ok()?;
+    if !OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.seq == seq)) {
+        return None;
+    }
+    let print = OPEN.with(|o| o.borrow().as_ref().is_some_and(|open| open.print == Some(id)));
     // Telling the engine nothing was picked stops its own print window.
-    finish((!print).then_some(command));
-    print
+    finish((!print).then_some(id));
+    print.then_some(CtxAct::Print)
 }
 
 pub fn cancel(window: u32) {

@@ -1,6 +1,6 @@
 [package]
 name = "rusty-browser"
-version = "1.0.5"
+version = "1.0.6"
 edition = "2021"
 
 # The name Windows shows for the program, in place of the project name.
@@ -24,6 +24,7 @@ rfd = "0.15"
 [target.'cfg(target_os = "macos")'.dependencies]
 wry = { version = "0.51", features = ["transparent", "fullscreen"] }
 objc2 = "0.6"
+objc2-foundation = "0.3"
 muda = "0.17"
 
 [target.'cfg(windows)'.dependencies]
