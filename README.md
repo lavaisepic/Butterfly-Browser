@@ -101,6 +101,7 @@ Get the latest version from the [**Releases page**](https://github.com/lavaisepi
 ### Privacy and security
 - **Ad and tracker blocking** — hides ad boxes, blocks ad servers and skips many video ads
 - **Tracking prevention** with Off, Basic, Balanced and Strict levels
+- **Fingerprinting protection** — fake device details and small canvas noise make it harder for sites to tell who you are
 - Passwords and autofill with a built-in password manager (Windows)
 - Per-site camera, microphone, location and notification permissions
 - Site information panel — connection status, sound, cookies and site data

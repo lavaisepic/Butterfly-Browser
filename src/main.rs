@@ -693,6 +693,39 @@ fn may_open(url: Option<&str>) -> bool {
 }
 
 /// Memory saver on macOS: YouTube starts each video at 720p at most. The quality menu still works.
+/// Makes it harder for sites to tell who you are from your device details.
+/// Values stay the same for one tab so sites keep working.
+const FINGERPRINT: &str = r#"(function(){
+const def=(o,k,v)=>{try{Object.defineProperty(o,k,{get:()=>v,configurable:true})}catch(e){}};
+let seed=0;try{seed=+(sessionStorage.getItem('__bf_fp')||0);if(!seed){seed=Math.floor(Math.random()*1e9)+1;sessionStorage.setItem('__bf_fp',String(seed))}}catch(e){}
+const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296};
+def(Navigator.prototype,'hardwareConcurrency',4);
+def(Navigator.prototype,'deviceMemory',8);
+def(Navigator.prototype,'webdriver',false);
+def(Navigator.prototype,'maxTouchPoints',0);
+try{Object.defineProperty(Navigator.prototype,'languages',{get:()=>Object.freeze(['en-US','en'])})}catch(e){}
+try{Object.defineProperty(Navigator.prototype,'language',{get:()=>'en-US'})}catch(e){}
+if(typeof Screen!=='undefined'){def(Screen.prototype,'colorDepth',24);def(Screen.prototype,'pixelDepth',24)}
+const bit=()=>((rnd()*3|0)-1);
+const speck=(d)=>{for(let i=0;i<d.length;i+=4){if(d[i+3]){d[i]=Math.max(0,Math.min(255,d[i]+bit()));d[i+1]=Math.max(0,Math.min(255,d[i+1]+bit()));d[i+2]=Math.max(0,Math.min(255,d[i+2]+bit()))}}return d};
+const noisy=(c,w,h)=>{try{if(!w||!h||typeof document==='undefined')return c;const x=document.createElement('canvas');x.width=w;x.height=h;const g=x.getContext&&x.getContext('2d');if(!g)return c;g.drawImage(c,0,0);const mw=Math.min(24,w),mh=Math.min(24,h);const d=g.getImageData(0,0,mw,mh);speck(d.data);g.putImageData(d,0,0);return x}catch(e){return c}};
+if(typeof CanvasRenderingContext2D!=='undefined'){
+const gd=CanvasRenderingContext2D.prototype.getImageData;
+if(gd)CanvasRenderingContext2D.prototype.getImageData=function(...a){const r=gd.apply(this,a);try{speck(r.data)}catch(e){}return r};
+if(typeof HTMLCanvasElement!=='undefined'){
+const du=HTMLCanvasElement.prototype.toDataURL;
+if(du)HTMLCanvasElement.prototype.toDataURL=function(...a){try{const w=this.width,h=this.height;if(w&&h&&w*h<=16777216)return du.apply(noisy(this,w,h),a)}catch(e){}return du.apply(this,a)};
+const tb=HTMLCanvasElement.prototype.toBlob;
+if(tb)HTMLCanvasElement.prototype.toBlob=function(cb,...a){try{const w=this.width,h=this.height;if(w&&h&&w*h<=16777216)return tb.call(noisy(this,w,h),cb,...a)}catch(e){}return tb.call(this,cb,...a)};
+}
+}
+const fakeGL=p=>p===37445?'Google Inc.':p===37446?'WebKit WebGL':undefined;
+if(typeof WebGLRenderingContext!=='undefined'){const gl=WebGLRenderingContext.prototype.getParameter;if(gl)WebGLRenderingContext.prototype.getParameter=function(p){const v=fakeGL(p);return v!==undefined?v:gl.call(this,p)}}
+if(typeof WebGL2RenderingContext!=='undefined'){const g2=WebGL2RenderingContext.prototype.getParameter;if(g2)WebGL2RenderingContext.prototype.getParameter=function(p){const v=fakeGL(p);return v!==undefined?v:g2.call(this,p)}}
+if(typeof AudioContext!=='undefined'){const ac=AudioContext.prototype.createOscillator;if(ac)AudioContext.prototype.createOscillator=function(){const o=ac.call(this);try{o.detune.value=(rnd()*2-1)}catch(e){}return o}}
+try{def(Navigator.prototype,'getBattery',()=>Promise.reject(new Error('Not allowed')))}catch(e){}
+})();"#;
+
 const SMALL_VIDEO: &str = r#"if(top===self&&/(^|\.)youtube\.com$/.test(location.hostname)){let done;
 document.addEventListener('playing',()=>{const p=document.getElementById('movie_player');
 if(done!==location.href&&p&&p.setPlaybackQualityRange){done=location.href;p.setPlaybackQualityRange('tiny','hd720')}},true)}"#;
@@ -812,6 +845,9 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
     }
     // Last, and after a ";" from the scripts above.
     setup.push_str(&autofill_script(cfg));
+    if text(cfg, "fingerprint", "on") == "on" && is_web(&tab.url) {
+        setup.push_str(FINGERPRINT);
+    }
     // Linux has no engine extension support, so Butterfly adds the extensions' scripts itself.
     #[cfg(target_os = "linux")]
     setup.push_str(&linux_ext::injection());
@@ -2828,7 +2864,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     "checkupdate" => {
                         // Asking GitHub takes a moment, so it gets its own thread.
-                        let back = proxy.clone();
+                        // Send the answer to the event loop directly: UpdateCheck is not a tab message.
+                        let back = proxy.proxy.clone();
                         std::thread::spawn(move || {
                             let _ = back.send_event(Msg::UpdateCheck(update::check()));
                         });

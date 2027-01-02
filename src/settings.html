@@ -23,6 +23,11 @@
   select, input[type=text], input[type=password] { width:200px; }
   textarea { width:280px; height:76px; resize:vertical; }
   #notice { position:fixed; right:20px; bottom:20px; max-width:360px; margin:0; padding:12px 16px; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--card); box-shadow:var(--shadow); }
+  #askurl { position:fixed; inset:0; margin:auto; width:min(420px,90vw); height:fit-content; padding:20px; background:var(--card); border:1px solid var(--line); border-radius:var(--r-lg); box-shadow:var(--shadow); z-index:10; }
+  #askurl h3 { margin:0 0 4px; }
+  #askurl p { margin:0 0 10px; color:var(--muted); }
+  #askurl input { width:100%; box-sizing:border-box; margin-bottom:14px; }
+  .askbar { display:flex; justify-content:flex-end; gap:8px; }
   .list:empty { display:none; }
   .row.form { flex-wrap:wrap; justify-content:flex-end; }
   .row.form > input { flex:1; min-width:140px; width:auto; }
@@ -64,6 +69,7 @@
     savepw: ['Offer to save passwords', 'A save button appears next to the address bar', onoff('on')],
     fill: ['Autofill', 'Suggests emails, usernames and phone numbers you typed on a site. Applies to new tabs', onoff('on')],
     tracking: ['Tracking prevention', '', pick('balanced', ['off', 'Off'], ['basic', 'Basic'], ['balanced', 'Balanced'], ['strict', 'Strict'])],
+    fingerprint: ['Fingerprinting protection', 'Makes it harder for sites to tell who you are from your device details. Applies to new pages', onoff('on')],
     ads: ['Block ads and trackers', 'Blocks ad servers, hides ad boxes and skips video ads. Needs a restart', onoff('on')],
     spinner: ['Loading spinner', 'Covers a page while it loads', onoff('on')],
     popups: ['Pop-ups', '', pick('tabs', ['tabs', 'Open in a tab'], ['block', 'Block'])],
@@ -74,7 +80,7 @@
     onstart: ['When Butterfly opens', '', pick('restore', ['restore', 'Continue where you left off'], ['new', 'Open a new tab'], ['page', 'Open specific pages'])],
     startpages: ['Pages to open', 'One address per line', { type: 'area', def: '' }],
     autostart: ['Start Butterfly when you sign in', '', onoff('off')],
-    lang: ['Translate pages into', 'Used by Translate in the menu', pick('', ['', 'Same as Windows'], ['en', 'English'], ['ar', 'العربية'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['tr', 'Türkçe'], ['ru', 'Русский'], ['hi', 'हिन्दी'], ['zh-CN', '中文'], ['ja', '日本語'])],
+    lang: ['Translate pages into', 'Used by Translate in the menu', pick('', ['', 'Same as system'], ['en', 'English'], ['ar', 'العربية'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['tr', 'Türkçe'], ['ru', 'Русский'], ['hi', 'हिन्दी'], ['zh-CN', '中文'], ['ja', '日本語'])],
     spell: ['Spell check', 'Applies to new tabs', onoff('on')],
     showdl: ['Show downloads when they finish', '', onoff('off')],
     focus: ['Highlight the focused item', 'Applies to new tabs', onoff('off')],
@@ -101,7 +107,11 @@
     else if (c.type === 'area') input = el('textarea', { placeholder: 'https://example.com' });
     else input = el('input', { type: c.type, placeholder: c.hint || '' });
     input.dataset.k = key; input.setAttribute('aria-label', title);
-    input.onchange = () => send('set:' + key + '=' + (c.type === 'switch' ? (input.checked ? 'on' : 'off') : input.value));
+    input.onchange = () => {
+      const value = c.type === 'switch' ? (input.checked ? 'on' : 'off') : input.value;
+      send('set:' + key + '=' + value);
+      if (key === 'search' && value === 'custom') askSearchUrl(input);
+    };
     return row(title, desc, input);
   }
   // Destructive buttons need a second click.
@@ -146,15 +156,51 @@
   // Saved passwords need Windows.
   const mac = navigator.platform.startsWith('Mac') || navigator.platform.startsWith('Linux');
   const linux = navigator.platform.startsWith('Linux');
-  const VERSION = window.VERSION || '1.0.4';
+  const VERSION = window.VERSION || '1.0.5';
+  let currentCfg = {};
+  // Asks for the search address when "Custom" is picked, in any pane.
+  function askSearchUrl(select) {
+    if (document.getElementById('askurl')) return;
+    const field = el('input', { type: 'text', placeholder: 'https://example.com/?q=%s' });
+    field.value = currentCfg.searchurl || '';
+    const close = reset => {
+      box.remove();
+      if (reset && !currentCfg.searchurl) { select.value = 'ddg'; send('set:search=ddg'); }
+    };
+    const box = el('div', { id: 'askurl', role: 'dialog', 'aria-label': 'Custom search address' },
+      el('h3', { textContent: 'Custom search address' }),
+      el('p', { textContent: 'Paste the search address. Put %s where the search words go.' }),
+      field,
+      el('div', { className: 'askbar' },
+        button('Cancel', () => close(true)),
+        button('Save', () => {
+          const url = field.value.trim();
+          if (!/^https?:\/\//.test(url) || !url.includes('%s')) {
+            notice('Use an address that starts with https:// and has %s where the words go.');
+            field.focus();
+            return;
+          }
+          currentCfg.searchurl = url;
+          currentCfg.search = 'custom';
+          const urlInput = document.querySelector('[data-k="searchurl"]');
+          if (urlInput) urlInput.value = url;
+          send('set:searchurl=' + url);
+          close(false);
+        })));
+    document.body.append(box);
+    field.focus();
+  }
   const platformName = linux ? 'Linux' : navigator.platform.startsWith('Mac') ? 'macOS' : 'Windows';
   const engine = navigator.platform.startsWith('Mac') ? 'WebKit' : linux ? 'WebKitGTK' : 'Microsoft Edge WebView2';
   // Updates card on the About page.
   const updText = el('span', {}, el('b', { textContent: 'Butterfly ' + VERSION }), el('small', { textContent: 'Not checked yet' }));
   const updBtn = button('Check for updates', () => { updateStatus('checking'); send('checkupdate'); });
   const updRow = el('div', { className: 'row' }, updText, updBtn);
+  let checkTimer;
   function updateStatus(state, info = {}) {
-    updBtn.disabled = state === 'checking';
+    clearTimeout(checkTimer);
+    updBtn.disabled = false;
+    if (state === 'checking') checkTimer = setTimeout(() => updateStatus('error', { message: 'GitHub did not answer. Press Check for updates to try again.' }), 15000);
     let title = 'Butterfly ' + VERSION;
     let note = '';
     if (state === 'checking') {
@@ -175,7 +221,7 @@
   const panes = [
     ['rec', 'Recommended', 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', [...group('Make it yours', 'theme', 'accent', 'bookbar', 'vtabs', 'search'), ...group('Make it faster', 'saver', 'gpu', 'keep', 'ads', restart()), ...group('Finish setting up', act('Default browser', 'Open links from other apps in Butterfly', 'Make default', 'default'))]],
     ['passwords', mac ? 'Autofill' : 'Passwords and autofill', 'M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 12h9M18 12v3M21 12v3', mac ? [card('fill')] : [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
-    ['privacy', 'Privacy and security', 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', [...group('Protection', 'tracking', 'ads', 'popups', 'js', act('Private window', 'No history is kept', 'Open', 'private')), ...group('History', 'remember', 'clearexit'), ...group('Site permissions', 'camera', 'mic', 'location', 'notifications'), ...group('Delete browsing data', clearBox('h', 'Browsing history', 1), clearBox('c', 'Cookies and cache (signs you out)'), clearBox('d', 'Download list'), row('History from', '', range), row('', '', wipe))]],
+    ['privacy', 'Privacy and security', 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z', [...group('Protection', 'tracking', 'ads', 'fingerprint', 'popups', 'js', act('Private window', 'No history is kept', 'Open', 'private')), ...group('History', 'remember', 'clearexit'), ...group('Site permissions', 'camera', 'mic', 'location', 'notifications'), ...group('Delete browsing data', clearBox('h', 'Browsing history', 1), clearBox('c', 'Cookies and cache (signs you out)'), clearBox('d', 'Download list'), row('History from', '', range), row('', '', wipe))]],
     ['speed', 'Performance', 'M4 18a9 9 0 1 1 16 0M12 14l4-4', [card('spinner', 'saver', 'keep', 'fewer', 'gpu', 'smooth', act('Memory use', 'Shows what each tab and extension is using', 'View', 'taskman'), restart())]],
     ['look', 'Appearance', 'M12 3a9 9 0 1 0 0 18c2 0 2-1.5 1.5-2.5S14 16 16 16h2c2 0 3-1.5 3-4 0-5-4-9-9-9zM7.5 11h.01M10 7.5h.01M15 7.5h.01', [...group('Colours', 'theme', 'accent', 'forcedark'), ...group('Toolbar and new tab', 'homebtn', 'bookbar', 'vtabs', 'clock', 'links'), ...group('Size and motion', 'zoom', 'motion')]],
     ['search', 'Search engine', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', [card('search', 'searchurl', 'suggest')]],
@@ -243,6 +289,7 @@
     clearTimeout(timer); timer = setTimeout(() => { n.hidden = true; }, 5000);
   }
   window.render = (titles, active, url, cfg, open, section) => {
+    currentCfg = cfg;
     for (const input of document.querySelectorAll('[data-k]')) {
       if (input === document.activeElement && (input.type === 'text' || input.tagName === 'TEXTAREA')) continue;
       const c = S[input.dataset.k][2];
