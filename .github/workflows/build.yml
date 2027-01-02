@@ -21,6 +21,11 @@ jobs:
         run: cargo build --release
       - name: Test
         run: cargo test --release
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath 'target\release\butterfly.exe' -ArgumentList '--version' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "butterfly --version failed with $($p.ExitCode)" }
       - name: Copy WebView2Loader.dll
         shell: pwsh
         run: |
@@ -51,6 +56,15 @@ jobs:
         run: cargo build --release
       - name: Test
         run: cargo test --release
+      - name: Smoke test the built app
+        run: |
+          sudo apt-get install -y xvfb dbus-x11
+          ./target/release/butterfly --version
+          WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 dbus-run-session -- xvfb-run -a sh -c '
+            ./target/release/butterfly > /tmp/butterfly.log 2>&1 & pid=$!
+            sleep 10
+            if kill -0 $pid 2>/dev/null; then echo "Butterfly is running"; kill $pid; wait $pid 2>/dev/null; exit 0; fi
+            wait $pid; code=$?; echo "Butterfly exited early with code $code"; cat /tmp/butterfly.log; exit 1'
       - name: Package
         run: |
           tar -czf Butterfly-Linux.tar.gz -C target/release butterfly
@@ -101,6 +115,12 @@ jobs:
           codesign --force -s - target/Butterfly.app
           ditto -c -k --keepParent target/Butterfly.app Butterfly-Mac.zip
           ls -lh Butterfly-Mac.zip
+      - name: Smoke test the built app
+        run: |
+          ./target/aarch64-apple-darwin/release/butterfly --version
+          ./target/Butterfly.app/Contents/MacOS/butterfly --version
+          lipo -archs target/Butterfly.app/Contents/MacOS/butterfly | grep -q x86_64
+          lipo -archs target/Butterfly.app/Contents/MacOS/butterfly | grep -q arm64
       - uses: actions/upload-artifact@v4
         with:
           name: mac

@@ -16,7 +16,7 @@ const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone)]
 pub struct Release {
-    version: String,
+    pub version: String,
     url: String,
     sha256: String,
 }
@@ -61,22 +61,34 @@ fn quiet(program: &str) -> Command {
 
 const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
 
+/// Asks GitHub for the latest release. Ok(None) means this version is the newest.
+pub fn check() -> Result<Option<Release>, String> {
+    let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let out = quiet(CURL)
+        .args(["-sf", "--max-time", "10", "-A", "Butterfly", &api])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("Could not reach GitHub. Check your internet connection.".into());
+    }
+    let json: Value = serde_json::from_slice(&out.stdout).map_err(|_| "GitHub sent an unexpected answer.".to_string())?;
+    Ok(newer(&json))
+}
+
 /// Checks at start-up and every few hours after. Each version is offered once per run.
+/// The "Update automatically" setting turns the automatic check off; a manual check still works.
 pub fn watch(proxy: EventLoopProxy<Msg>) {
     std::thread::spawn(move || {
         let mut offered = String::new();
         loop {
-            let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
-            let found = quiet(CURL)
-                .args(["-sf", "--max-time", "10", "-A", "Butterfly", &api])
-                .output()
-                .ok()
-                .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
-                .and_then(|json| newer(&json));
-            if let Some(release) = found.filter(|r| r.version != offered) {
-                offered = release.version.clone();
-                if proxy.send_event(Msg::Update(release)).is_err() {
-                    return;
+            if text(&load_cfg(), "autoupdate", "on") == "on" {
+                if let Ok(Some(release)) = check() {
+                    if release.version != offered {
+                        offered = release.version.clone();
+                        if proxy.send_event(Msg::Update(release)).is_err() {
+                            return;
+                        }
+                    }
                 }
             }
             std::thread::sleep(EVERY);

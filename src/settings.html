@@ -82,6 +82,7 @@
     pinch: ['Pinch to zoom', '', onoff('on')],
     motion: ['Reduce animations in Butterfly', '', onoff('off')],
     mute: ['Mute all sites', '', onoff('off')],
+    autoupdate: ['Update automatically', 'Checks GitHub for a new version when Butterfly starts and every few hours', onoff('on')],
   };
   const button = (text, run) => el('button', { className: 'btn', textContent: text, type: 'button', onclick: run });
   const act = (title, desc, text, cmd) => row(title, desc, button(text, () => send(cmd)));
@@ -144,7 +145,33 @@
   const addLink = button('Add', () => { if (link.value.trim()) { send('addstore:' + link.value.trim()); notice('Downloading…'); link.value = ''; } });
   // Saved passwords need Windows.
   const mac = navigator.platform.startsWith('Mac') || navigator.platform.startsWith('Linux');
-  const engine = navigator.platform.startsWith('Mac') ? 'WebKit' : navigator.platform.startsWith('Linux') ? 'WebKitGTK' : 'Microsoft Edge WebView2';
+  const linux = navigator.platform.startsWith('Linux');
+  const VERSION = window.VERSION || '1.0.4';
+  const platformName = linux ? 'Linux' : navigator.platform.startsWith('Mac') ? 'macOS' : 'Windows';
+  const engine = navigator.platform.startsWith('Mac') ? 'WebKit' : linux ? 'WebKitGTK' : 'Microsoft Edge WebView2';
+  // Updates card on the About page.
+  const updText = el('span', {}, el('b', { textContent: 'Butterfly ' + VERSION }), el('small', { textContent: 'Not checked yet' }));
+  const updBtn = button('Check for updates', () => { updateStatus('checking'); send('checkupdate'); });
+  const updRow = el('div', { className: 'row' }, updText, updBtn);
+  function updateStatus(state, info = {}) {
+    updBtn.disabled = state === 'checking';
+    let title = 'Butterfly ' + VERSION;
+    let note = '';
+    if (state === 'checking') {
+      title = 'Checking for updates…';
+      note = 'Looking at GitHub';
+    } else if (state === 'latest') {
+      title = 'Butterfly ' + (info.version || VERSION) + ' is up to date';
+      note = 'You have the newest version';
+    } else if (state === 'available') {
+      title = 'Butterfly ' + info.version + ' is available';
+      note = 'You have ' + VERSION + '. Choose Update now in the message to install it';
+    } else if (state === 'error') {
+      title = 'Could not check for updates';
+      note = info.message || 'Check your internet connection';
+    }
+    updText.replaceChildren(el('b', { textContent: title }), el('small', { textContent: note }));
+  }
   const panes = [
     ['rec', 'Recommended', 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z', [...group('Make it yours', 'theme', 'accent', 'bookbar', 'vtabs', 'search'), ...group('Make it faster', 'saver', 'gpu', 'keep', 'ads', restart()), ...group('Finish setting up', act('Default browser', 'Open links from other apps in Butterfly', 'Make default', 'default'))]],
     ['passwords', mac ? 'Autofill' : 'Passwords and autofill', 'M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 12h9M18 12v3M21 12v3', mac ? [card('fill')] : [card('savepw', 'fill'), ...group('Add a password', el('div', { className: 'row form' }, site, user, pass, addPw), act('Import passwords', 'A CSV file exported from Chrome, Edge or Firefox. Delete the file afterwards', 'Import', 'pwimport')), el('h3', { textContent: 'Saved passwords' }), pwList]],
@@ -161,8 +188,8 @@
     ['system', 'System', 'M14 7a4 4 0 0 1 5-4l-3 3 2 2 3-3a4 4 0 0 1-5 5l-9 9-3-3 9-9z', [card('gpu', 'mute', act('Proxy settings', 'Uses your system settings', 'Open', 'proxy'), act('Butterfly data folder', 'Settings, session and extensions', 'Open', 'datafolder'), restart())]],
     ['reset', 'Reset settings', 'M4 12a8 8 0 1 0 3-6.2M7 2v4h4', [card(row('Restore default settings', 'Keeps bookmarks, history, passwords and extensions', twice('Reset', () => send('reset'))))]],
     null,
-    ['extensions', 'Extensions', 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM16.5 3v8M12.5 7h8', [extList, ...group('Chrome Web Store', el('div', { className: 'row form' }, link, addLink), act('Browse the store', 'Open an extension, then press Add to Chrome on its page', 'Open', 'open:https://chromewebstore.google.com/')), ...group('From a folder', act('Add an extension', 'Pick an unpacked extension folder (the one with manifest.json)', 'Add folder', 'extadd'), row('Extensions from Edge or Chrome', 'Pick the version folder inside the browser\'s User Data\\Default\\Extensions'))]],
-    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly 1.0.3', 'Built on ' + engine)), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
+    ['extensions', 'Extensions', 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM16.5 3v8M12.5 7h8', [extList, ...(linux ? [row('Chrome Web Store', 'Extension installs from the store need Windows. On Linux, add an unpacked extension from a folder instead.')] : group('Chrome Web Store', el('div', { className: 'row form' }, link, addLink), act('Browse the store', 'Open an extension, then press Add to Chrome on its page', 'Open', 'open:https://chromewebstore.google.com/'))), ...group('From a folder', act('Add an extension', 'Pick an unpacked extension folder (the one with manifest.json)', 'Add folder', 'extadd'), row('Extensions from Edge or Chrome', 'Pick the version folder inside the browser\'s User Data\\Default\\Extensions'))]],
+    ['about', 'About Butterfly', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7h.01', [card(row('Butterfly ' + VERSION, 'Built on ' + engine)), ...group('Updates', 'Updates bring a new version of Butterfly: the app and its browser engine together', updRow, 'autoupdate'), ...group('What is installed', row('Butterfly app', 'The browser itself, for ' + platformName, el('span', { textContent: VERSION })), row('Browser engine', 'Built on ' + engine + ', updated with Butterfly', el('span', { textContent: 'Included' }))), ...group('Keyboard shortcuts', row(shortcuts, ''))]],
   ];
   const aside = document.querySelector('aside'), find = document.getElementById('find');
   let current = 'rec';
@@ -193,6 +220,7 @@
     document.querySelector('main').scrollTop = 0;
     if (key === 'extensions') send('extlist');
     if (key === 'passwords') send('pwlist');
+    if (key === 'about') { updateStatus('checking'); send('checkupdate'); }
   }
   for (const p of panes) {
     if (!p) { aside.append(el('hr')); continue; }
@@ -253,6 +281,7 @@
     return row(x.name, '', ...open, twice('Remove', () => send('extremove:' + x.id)), on);
   }));
   window.notice = notice;
+  window.updateInfo = info => updateStatus(info.state, info);
   show('rec');
   send('ready');
 </script>

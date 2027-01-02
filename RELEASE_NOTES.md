@@ -1,35 +1,35 @@
-## Butterfly 1.0.3
+## Butterfly 1.0.4
 
-The "every desktop" update: Linux is here, and the Mac app now runs on Intel Macs too.
+The updates and Linux extensions release.
 
 ### Downloads
 
-- **Windows:** [ButterflySetup.exe](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.3/ButterflySetup.exe) — run it to install. No admin rights needed.
-- **macOS (Intel and Apple silicon):** [Butterfly-Mac.zip](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.3/Butterfly-Mac.zip) — one universal app. Unzip it and move Butterfly.app to Applications.
-- **Linux:** [Butterfly-Linux.tar.gz](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.3/Butterfly-Linux.tar.gz) — unpack it and run `butterfly`. See the README for the two runtime packages to install first.
+- **Windows:** [ButterflySetup.exe](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.4/ButterflySetup.exe) — run it to install. No admin rights needed.
+- **macOS (Intel and Apple silicon):** [Butterfly-Mac.zip](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.4/Butterfly-Mac.zip) — one universal app.
+- **Linux:** [Butterfly-Linux.tar.gz](https://github.com/lavaisepic/Butterfly-Browser/releases/download/v1.0.4/Butterfly-Linux.tar.gz) — unpack it and run `butterfly`.
 
 ### What's new
 
-**Linux**
-- New Linux build using WebKitGTK, the engine behind GNOME Web
-- Tabs, address bar with search suggestions, bookmarks, history, downloads, zoom, find on page, print, private window, settings and dark mode
-- Ad and tracker hiding, and Butterfly's own update check
-- Keeps its data in `~/.local/share/butterfly`
-- "Start when you sign in" and "Make default" now work on Linux
-- Uses the system title bar and window buttons
+**Updates in About Butterfly (all platforms)**
+- New **Updates** section in Settings → About Butterfly
+- Shows "Butterfly 1.0.4 is up to date" or "Butterfly X is available"
+- **Check for updates** button checks GitHub right away
+- **Update automatically** switch: checks GitHub when Butterfly starts and every few hours
+- **What is installed** list shows the app version and the browser engine
+- Works on Windows, macOS and Linux
 
-**macOS**
-- One universal app: runs natively on Intel Macs and on Apple silicon
-- Built automatically for both chips in one release file
-- Same updater as before
+**Linux extensions (new)**
+- Add unpacked extensions from a folder in Settings → Extensions, the same way as on Windows
+- Extensions are listed with name, icon, sites they can read, and an on/off switch
+- Their content scripts (JavaScript and CSS) run on matching pages
+- Includes a small `chrome.*` stand-in for common calls: `chrome.runtime`, `chrome.storage`
+- Installing from the Chrome Web Store still needs Windows
+- Extensions load when a page opens, so reload a page after adding or toggling one
 
-**Windows**
-- Version 1.0.3, same installer
-- Settings labels are now the same on every system
-
-### Not in the Linux build yet
-
-Saved passwords, Chrome extensions, and "Install page as app" still need Windows. They are hidden on Linux.
+**Testing**
+- The Linux app now starts under a virtual screen in the build checks
+- The Mac app is checked for both Intel and Apple silicon code
+- New `--version` flag prints the version without opening a window
 
 ### Updating
 

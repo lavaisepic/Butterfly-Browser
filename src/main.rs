@@ -17,6 +17,8 @@ mod ask;
 mod update;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "linux")]
+mod linux_ext;
 /// Opens a folder or file with whatever the system uses for it.
 const OPENER: &str = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
 
@@ -210,6 +212,8 @@ enum Msg {
     Notice(String),
     /// A newer release is on GitHub.
     Update(update::Release),
+    /// The answer to a manual "Check for updates".
+    UpdateCheck(Result<Option<update::Release>, String>),
     /// Save everything and close, so the update can be installed.
     Quit,
     /// (origin, username, password) typed into a page
@@ -810,6 +814,9 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
     }
     // Last, and after a ";" from the scripts above.
     setup.push_str(&autofill_script(cfg));
+    // Linux has no engine extension support, so Butterfly adds the extensions' scripts itself.
+    #[cfg(target_os = "linux")]
+    setup.push_str(&linux_ext::injection());
     let builder = builder
         .with_initialization_script(&setup)
         .with_bounds(layout(window).1)
@@ -1065,7 +1072,7 @@ fn open_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Result
             "welcome" => include_str!("welcome.html"),
             _ => include_str!("toolbar.html"),
         };
-        let view = ui(proxy, &format!("window.PAGE='{name}'"), html)
+        let view = ui(proxy, &format!("window.PAGE='{name}';window.VERSION={}", serde_json::json!(env!("CARGO_PKG_VERSION"))), html)
             .with_background_color(backdrop(window, cfg))
             .with_bounds(layout(window).1)
             .build_as_child(window)?;
@@ -1663,6 +1670,20 @@ fn extension_page(folder: &str) -> Option<String> {
     page
 }
 
+/// Base64 for small pictures on systems without a Windows helper.
+#[cfg(not(windows))]
+fn b64(data: &[u8]) -> String {
+    const SET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = c.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= c.len() { SET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
 /// The extension's own picture and the sites it asks to read, from its manifest.
 fn extension_looks(folder: &str) -> (Option<String>, Vec<Value>) {
     let dir = std::path::Path::new(folder);
@@ -1690,8 +1711,7 @@ fn extension_looks(folder: &str) -> (Option<String>, Vec<Value>) {
         return Some(format!("data:image/{kind};base64,{}", win::base64(&bytes)));
         #[cfg(not(windows))]
         {
-            let _ = (bytes, kind);
-            None
+            Some(format!("data:image/{kind};base64,{}", b64(&bytes)))
         }
     });
     (icon, sites)
@@ -1734,6 +1754,151 @@ fn import_extension(picked: &std::path::Path) -> Result<(std::path::PathBuf, boo
     }
     copy_dir(picked, &to).map_err(|e| format!("Could not copy the extension: {e}"))?;
     Ok((to, true))
+}
+
+/// Linux has no built-in extension engine, so Butterfly runs each extension's content scripts itself.
+/// Extensions are unpacked folders with a manifest.json, the same layout Chrome uses.
+#[cfg(target_os = "linux")]
+mod linux_ext {
+    use super::*;
+
+    fn manifest(folder: &str) -> Option<Value> {
+        let text = std::fs::read_to_string(std::path::Path::new(folder).join("manifest.json")).ok()?;
+        let m: Value = serde_json::from_str(&text).ok()?;
+        m.is_object().then_some(m)
+    }
+
+    fn name_of(id: &str, folder: &str) -> String {
+        let name = manifest(folder).and_then(|m| m["name"].as_str().map(str::to_string)).unwrap_or_default();
+        if name.is_empty() || name.starts_with("__MSG_") {
+            id.to_string()
+        } else {
+            name
+        }
+    }
+
+    /// Every extension in the extensions folder, plus older ones still in the settings.
+    /// New folders are added to the settings, and entries whose folder is gone are dropped.
+    pub fn list() -> Vec<(String, String, bool)> {
+        let mut cfg = load_cfg();
+        let mut map = cfg["extfolders"].as_object().cloned().unwrap_or_default();
+        let mut changed = false;
+        if let Some(dir) = extensions_dir() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let path = e.path();
+                    if path.is_dir() && path.join("manifest.json").is_file() {
+                        let id = e.file_name().to_string_lossy().to_string();
+                        if !map.contains_key(&id) {
+                            map.insert(id, serde_json::json!(path.display().to_string()));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        let before = map.len();
+        map.retain(|_, v| v.as_str().is_some_and(|p| std::path::Path::new(p).join("manifest.json").is_file()));
+        changed |= map.len() != before;
+        if changed {
+            cfg["extfolders"] = Value::Object(map.clone());
+            store(&cfg);
+        }
+        let off = cfg["extoff"].as_array().cloned().unwrap_or_default();
+        map.iter()
+            .filter_map(|(id, folder)| {
+                let folder = folder.as_str()?;
+                let on = !off.iter().any(|x| x == id.as_str());
+                Some((id.clone(), name_of(id, folder), on))
+            })
+            .collect()
+    }
+
+    /// Does a Chrome match pattern like *://*.example.com/* cover this address?
+    const MATCH_JS: &str = r#"function __bfMatch(p,href){if(p==='<all_urls>')return /^(https?|file|ftp):/.test(href);const m=/^(\*|https?|file|ftp):\/\/([^/]*)(\/.*)?$/.exec(p);if(!m)return false;if(m[1]!=='*'&&href.indexOf(m[1]+':')!==0)return false;let h='';try{h=new URL(href).hostname}catch(e){return false}const host=(m[2]||'').replace(/:\d+$/,'');if(host&&host!=='*'){if(host.slice(0,2)==='*.'){const t=host.slice(2);if(!(h===t||h.endsWith('.'+t)))return false}else if(h!==host)return false}const path=m[3]||'/*';let hp='/';try{hp=new URL(href).pathname+new URL(href).search}catch(e){}const rx=new RegExp('^'+path.split('*').map(s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('.*')+'$');return rx.test(hp)}"#;
+
+    /// The wrapper around one content script. It checks the address, then runs the script
+    /// with a small chrome.* stand-in so common extensions do not throw at once.
+    const START_JS: &str = r#"(function(){if(!top)return;const P=__PATTERNS__;let ok=false;for(let i=0;i<P.length;i++){if(__bfMatch(P[i],location.href)){ok=true;break}}if(!ok)return;const id=__ID__,base=__BASE__,man=__MANIFEST__;const key='butterfly-ext:'+id+':';const rd=k=>{try{return JSON.parse(localStorage.getItem(key+k)||'null')}catch(e){return null}};const wr=(k,v)=>{try{localStorage.setItem(key+k,JSON.stringify(v))}catch(e){}};const area=()=>({get:(k,cb)=>{const out={};if(k==null){for(let i=0;i<localStorage.length;i++){const n=localStorage.key(i);if(n&&n.startsWith(key))out[n.slice(key.length)]=rd(n.slice(key.length))}}else if(typeof k==='string'){out[k]=rd(k)}else if(Array.isArray(k)){for(const x of k)out[x]=rd(x)}else{for(const x in k)out[x]=rd(x)}if(cb)setTimeout(()=>cb(out),0);return Promise.resolve(out)},set:(o,cb)=>{for(const k in o)wr(k,o[k]);if(cb)setTimeout(cb,0);return Promise.resolve()},remove:(k,cb)=>{for(const x of(Array.isArray(k)?k:[k])){try{localStorage.removeItem(key+x)}catch(e){}}if(cb)setTimeout(cb,0);return Promise.resolve()},clear:(cb)=>{if(cb)setTimeout(cb,0);return Promise.resolve()}});const chrome={runtime:{id:id,getURL:p=>base+String(p).replace(/^\\/+/,''),getManifest:()=>man,sendMessage:()=>Promise.resolve(),onMessage:{addListener(){}},lastError:undefined},storage:{local:area(),sync:area(),onChanged:{addListener(){}}}};try{__JS__}catch(e){console.error('[Butterfly extension '+id+']',e)}__CSS__})();"#;
+
+    /// Scripts to run in every page: the content scripts of every turned-on extension.
+    pub fn injection() -> String {
+        let cfg = load_cfg();
+        let off = cfg["extoff"].as_array().cloned().unwrap_or_default();
+        let mut out = MATCH_JS.to_string();
+        out.push('\n');
+        if let Some(map) = cfg["extfolders"].as_object() {
+            for (id, folder) in map {
+                if off.iter().any(|x| x == id.as_str()) {
+                    continue;
+                }
+                let Some(folder) = folder.as_str() else { continue };
+                let dir = std::path::Path::new(folder);
+                let Some(m) = manifest(folder) else { continue };
+                let Some(scripts) = m["content_scripts"].as_array() else { continue };
+                let base = format!("chrome-extension://{id}/");
+                for s in scripts {
+                    let patterns: Vec<&str> = s["matches"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    if patterns.is_empty() {
+                        continue;
+                    }
+                    let mut js = String::new();
+                    for file in s["js"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        if let Ok(src) = std::fs::read_to_string(dir.join(file.trim_start_matches('/'))) {
+                            js.push_str(&src);
+                            js.push_str(";\n");
+                        }
+                    }
+                    let mut css = String::new();
+                    for file in s["css"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        if let Ok(src) = std::fs::read_to_string(dir.join(file.trim_start_matches('/'))) {
+                            css.push_str(&src);
+                            css.push('\n');
+                        }
+                    }
+                    if js.is_empty() && css.is_empty() {
+                        continue;
+                    }
+                    let css_js = if css.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "(function(){{const c={};const add=()=>{{const s=document.createElement('style');s.textContent=c;(document.head||document.documentElement).appendChild(s)}};if(document.documentElement)add();else document.addEventListener('DOMContentLoaded',add)}})();",
+                            serde_json::json!(css)
+                        )
+                    };
+                    let code = START_JS
+                        .replace("__PATTERNS__", &serde_json::json!(patterns).to_string())
+                        .replace("__ID__", &serde_json::json!(id).to_string())
+                        .replace("__BASE__", &serde_json::json!(base).to_string())
+                        .replace("__MANIFEST__", &m.to_string())
+                        .replace("__JS__", &js)
+                        .replace("__CSS__", &css_js);
+                    out.push_str(&code);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+
+    /// extlist, exttoggle and extremove on Linux, answered from the folders themselves.
+    pub fn command(name: &str, arg: &str, proxy: &Tx) {
+        match name {
+            "extlist" => {
+                let _ = proxy.send_event(Msg::Extensions(list()));
+            }
+            "exttoggle" => {
+                if let Some((_, _, on)) = list().into_iter().find(|x| x.0 == arg) {
+                    let _ = proxy.send_event(Msg::ExtState(arg.to_string(), !on));
+                }
+            }
+            "extremove" => {
+                let _ = proxy.send_event(Msg::ExtRemoved(arg.to_string()));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn is_web(url: &str) -> bool {
@@ -2032,6 +2197,11 @@ fn listen(proxy: EventLoopProxy<Msg>) -> std::io::Result<String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Lets scripts and packages ask which version this is without opening a window.
+    if std::env::args().any(|a| a == "--version") {
+        println!("Butterfly {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     // After "Restart", give the old engine a moment to close.
     if std::env::var_os("RUSTY_RESTART").is_some() {
         std::env::remove_var("RUSTY_RESTART");
@@ -2118,6 +2288,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     announce();
     let mut wins = vec![first];
+    // On Linux the extensions come from Butterfly itself, so the toolbar asks for them once.
+    #[cfg(target_os = "linux")]
+    if !private() {
+        let _ = proxy.send_event(Msg::From(wins[0].key, Box::new(Msg::Command("extlist".into()))));
+    }
     // Kept alive for as long as the program runs.
     #[cfg(target_os = "macos")]
     let _menu = mac::menu()?;
@@ -2185,6 +2360,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(Msg::Update(release)) => {
                 if let Some(w) = wins.iter().min_by_key(|w| drag::depth(&w.window)) {
                     update::offer(&Tx { proxy: proxy.clone(), from: w.key }, release.clone());
+                }
+                return;
+            }
+            // The answer to a manual check from the About page.
+            Event::UserEvent(Msg::UpdateCheck(checked)) => {
+                let info = match &checked {
+                    Ok(None) => serde_json::json!({ "state": "latest", "version": env!("CARGO_PKG_VERSION") }),
+                    Ok(Some(r)) => serde_json::json!({ "state": "available", "version": r.version }),
+                    Err(e) => serde_json::json!({ "state": "error", "message": e }),
+                };
+                for w in wins.iter() {
+                    let open_settings = w.tabs.get(w.active).is_some_and(|t| t.url == "rusty:settings");
+                    if open_settings {
+                        if let Some((_, p)) = w.views.last() {
+                            let _ = p.evaluate_script(&format!("window.updateInfo&&updateInfo({info})"));
+                        }
+                    }
+                }
+                if let Ok(Some(release)) = checked {
+                    if let Some(w) = wins.iter().min_by_key(|w| drag::depth(&w.window)) {
+                        update::offer(&Tx { proxy: proxy.clone(), from: w.key }, release.clone());
+                    }
                 }
                 return;
             }
@@ -2631,6 +2828,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "open" => {
                         let _ = proxy.send_event(Msg::Open(arg.to_string()));
                     }
+                    "checkupdate" => {
+                        // Asking GitHub takes a moment, so it gets its own thread.
+                        let back = proxy.clone();
+                        std::thread::spawn(move || {
+                            let _ = back.send_event(Msg::UpdateCheck(update::check()));
+                        });
+                    }
                     #[cfg(windows)]
                     "extlist" | "exttoggle" | "extremove" => {
                         if private() {
@@ -2641,7 +2845,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
-                    #[cfg(windows)]
+                    #[cfg(target_os = "linux")]
+                    "extlist" | "exttoggle" | "extremove" => {
+                        if private() {
+                            let _ = proxy.send_event(Msg::Notice("Manage extensions from a normal window.".into()));
+                        } else {
+                            linux_ext::command(name, arg, &proxy);
+                        }
+                    }
+                    #[cfg(any(windows, target_os = "linux"))]
                     "extadd" if !private() => {
                         // The picker waits for the user, so it gets its own thread.
                         let picked = proxy.clone();
@@ -3217,6 +3429,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = proxy.send_event(Msg::Notice(e));
                 }
             },
+            // Linux reads the folder itself; its id is the folder name.
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(Msg::ExtPicked(dir)) => match import_extension(&dir) {
+                Ok((folder, _fresh)) => {
+                    let id = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let _ = proxy.send_event(Msg::ExtLoaded(id, folder));
+                }
+                Err(e) => {
+                    let _ = proxy.send_event(Msg::Notice(e));
+                }
+            },
             Event::UserEvent(Msg::ExtLoaded(id, folder)) => {
                 cfg = load_cfg();
                 cfg["extfolders"][id.as_str()] = folder.display().to_string().into();
@@ -3259,6 +3482,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let folder = folder.or_else(|| views.last().and_then(|v| installed_folder(&v.1, &id)));
                         let folder = folder?;
                         let page = extension_page(&folder);
+                        // Linux cannot open chrome-extension:// pages; extensions run inside sites.
+                        #[cfg(target_os = "linux")]
+                        let page: Option<String> = {
+                            let _ = page;
+                            None
+                        };
                         let (icon, sites) = extension_looks(&folder);
                         Some(serde_json::json!({ "id": id, "name": name, "on": on, "page": page, "icon": icon, "sites": sites }))
                     })
