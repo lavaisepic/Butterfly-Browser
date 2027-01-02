@@ -26,6 +26,11 @@ The update fix and fingerprinting protection release.
 - Picking **Custom** in Search engine, on the Recommended page or the Search engine page, now opens a popup that asks for the search address.
 - The address must start with `https://` and have `%s` where the words go.
 
+**macOS updates fixed**
+- The macOS updater now puts the new Butterfly.app beside the old one before closing, swaps them, and opens Butterfly again.
+- It clears the download quarantine and signs the new app, so macOS does not block it.
+- If Butterfly runs from a read-only copy in Downloads, it now says to move Butterfly.app to Applications instead of doing nothing.
+
 **Labels fixed on macOS and Linux**
 - The theme choice in the welcome page and the language choice in Settings now say **Same as system** instead of "Same as Windows".
 

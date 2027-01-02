@@ -200,27 +200,53 @@ nohup "$BF_EXE" >/dev/null 2>&1 &"#;
 fn install(release: &Release) -> Result<(), String> {
     // The program is at Butterfly.app/Contents/MacOS/butterfly.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let app = exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|x| x == "app")).ok_or("this copy isn't inside Butterfly.app.")?;
+    let app = exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|x| x == "app")).ok_or("this copy isn't inside Butterfly.app. Open Butterfly.app to update.")?.to_path_buf();
+    // A quarantined app opened from Downloads runs from a read-only copy, so it can't be replaced there.
+    if app.to_string_lossy().contains("/AppTranslocation/") {
+        return Err("Butterfly is running from a read-only copy in Downloads. Move Butterfly.app to Applications, open it from there and press Check for updates again.".into());
+    }
     let zip = download(release)?;
-    let unpacked = zip.with_extension("unpacked");
+    let unpacked = std::env::temp_dir().join(format!("Butterfly-update-{}", release.version));
     let _ = std::fs::remove_dir_all(&unpacked);
+    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
     let done = Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&unpacked).status().map_err(|e| e.to_string())?;
     let fresh = unpacked.join("Butterfly.app");
     if !done.success() || !fresh.join("Contents/MacOS/butterfly").is_file() {
+        let _ = std::fs::remove_dir_all(&unpacked);
         return Err("the download has no Butterfly.app in it.".into());
     }
-    // The old app is kept until the new one is in place, and put back if that fails.
+    // No quarantine, and signed by this Mac, so the new copy opens without a block.
+    let _ = Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&fresh).status();
+    let _ = Command::new("codesign").args(["--force", "--deep", "-s", "-"]).arg(&fresh).status();
+    // Put the new app next to the old one now. If that fails, say so before closing Butterfly.
+    let stage = app.with_file_name(".Butterfly-update.app");
+    let old = app.with_file_name(".Butterfly-old.app");
+    let _ = std::fs::remove_dir_all(&stage);
+    let _ = std::fs::remove_dir_all(&old);
+    let copied = Command::new("ditto").arg(&fresh).arg(&stage).status().map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&unpacked);
+    let _ = std::fs::remove_file(&zip);
+    if !copied.success() || !stage.join("Contents/MacOS/butterfly").is_file() {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(format!("Butterfly cannot write a new copy into {}. Move Butterfly.app to Applications and try again.", app.parent().unwrap_or(std::path::Path::new("/")).display()));
+    }
+    // Wait for Butterfly to close, swap the apps, and open Butterfly again. The old app is put back if the swap fails.
     let script = r#"while kill -0 "$BF_PID" 2>/dev/null; do sleep 0.5; done
-rm -rf "$BF_APP.old"
-if mv "$BF_APP" "$BF_APP.old"; then
-  if mv "$BF_NEW" "$BF_APP"; then rm -rf "$BF_APP.old"; else rm -rf "$BF_APP"; mv "$BF_APP.old" "$BF_APP"; fi
+sleep 1
+if mv "$BF_APP" "$BF_OLD"; then
+  if mv "$BF_STAGE" "$BF_APP"; then
+    rm -rf "$BF_OLD"
+  else
+    mv "$BF_OLD" "$BF_APP"
+  fi
 fi
 open -n "$BF_APP""#;
     Command::new("sh")
         .args(["-c", script])
         .env("BF_PID", std::process::id().to_string())
-        .env("BF_APP", app)
-        .env("BF_NEW", &fresh)
+        .env("BF_APP", &app)
+        .env("BF_OLD", &old)
+        .env("BF_STAGE", &stage)
         .spawn()
         .map(drop)
         .map_err(|e| e.to_string())
