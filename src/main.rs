@@ -99,7 +99,10 @@ fn engine_args(cfg: &Value) -> String {
         ]);
     }
     // This replaces wry's own list, so its three entries are repeated.
-    let mut off = "--disable-features=msWebOOUI,msPdfOOUI".to_string();
+    // FedCM is the engine's own account picker (Edge design). Off, sites open their normal sign-in popup instead,
+    // which Butterfly shows in its own sign-in window.
+    let mut off = "--disable-features=msWebOOUI,msPdfOOUI,FedCm".to_string();
+    args.push("--disable-blink-features=FedCm");
     if text(cfg, "saver", "on") == "on" {
         // Video sites buffer up to 150 MB of picture and 12 MB of sound by default.
         args.extend(["--mse-video-buffer-size-limit-mb=30", "--mse-audio-buffer-size-limit-mb=4"]);
@@ -741,6 +744,21 @@ fn autofill_script(cfg: &Value) -> String {
     format!("{}({accent},{theme});", include_str!("autofill.js"))
 }
 
+/// Recolors Google's sign-in pages to Butterfly's design. Runs in every page; it does nothing
+/// unless the page is on accounts.google.com.
+fn google_skin(cfg: &Value, dark: bool) -> String {
+    let accent = text(cfg, "accent", "#3a76e0");
+    let (scheme, base, card, field, ink, line) = if dark {
+        ("dark", "#0d0f14", "#161a22", "#08090d", "#e6ebf3", "#ffffff17")
+    } else {
+        ("light", "#f6f8fb", "#ffffff", "#ffffff", "#19202b", "#19202b1f")
+    };
+    let css = format!(
+        ":root{{color-scheme:{scheme} !important}}html,body{{background:{base} !important;color:{ink} !important;font-family:Figtree,'Segoe UI',system-ui,sans-serif !important}}body *{{font-family:inherit !important}}c-wiz{{background:{base} !important}}[role=dialog],main,form{{background:{card} !important;border:1px solid {line} !important;border-radius:16px !important}}input,select,textarea{{background:{field} !important;color:{ink} !important;border:1px solid {line} !important;border-radius:8px !important}}a{{color:{accent} !important}}button,[role=button]{{border-radius:8px !important}}::-webkit-scrollbar{{width:10px;height:10px}}::-webkit-scrollbar-thumb{{background:{line};border-radius:5px}}::-webkit-scrollbar-track{{background:transparent}}"
+    );
+    format!(r#"(function(){{if(!/(^|\.)accounts\.google\.com$/.test(location.hostname))return;var css={c};function add(){{if(document.getElementById('bf-skin'))return;var s=document.createElement('style');s.id='bf-skin';s.textContent=css;(document.head||document.documentElement).append(s)}}add();document.addEventListener('DOMContentLoaded',add)}})();"#, c = serde_json::json!(css))
+}
+
 /// Tells Butterfly how far into a YouTube video you are, so a tab that was unloaded can carry on from there.
 /// Nothing is reported during adverts or live streams.
 const RESUME: &str = r#"if(top===self&&location.protocol==='https:'&&/(^|\.)youtube\.com$/.test(location.hostname)){let started,last;
@@ -845,6 +863,7 @@ fn build_page(window: &Window, proxy: &Tx, tab: &Tab, cfg: &Value) -> wry::Resul
     }
     // Last, and after a ";" from the scripts above.
     setup.push_str(&autofill_script(cfg));
+    setup.push_str(&google_skin(cfg, dark));
     if text(cfg, "fingerprint", "on") == "on" && is_web(&tab.url) {
         setup.push_str(FINGERPRINT);
     }

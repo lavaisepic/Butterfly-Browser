@@ -125,7 +125,8 @@ fn open(target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>) -> Res
         .with_decorations(false)
         .with_inner_size(tao::dpi::LogicalSize::new(480.0, 700.0))
         .build(target)?;
-    let scheme = format!(":root{{color-scheme:{}!important}}</style>", text(&load_cfg(), "theme", "light dark"));
+    let cfg = load_cfg();
+    let scheme = format!(":root{{color-scheme:{}!important}}</style>", text(&cfg, "theme", "light dark"));
     let send = proxy.clone();
     let bar = WebViewBuilder::new()
         .with_html(HTML.replace("/*THEME*/", THEME).replace("/*FONT*/", FONT).replace("</style>", &scheme))
@@ -227,6 +228,11 @@ fn open(target: &EventLoopWindowTarget<Msg>, proxy: &EventLoopProxy<Msg>) -> Res
         // Butterfly's other views get window.ipc from wry; this one has to be given it.
         let mut script = "window.ipc={postMessage:s=>window.chrome.webview.postMessage(s)};".to_string();
         script.push_str(&autofill_script(&load_cfg()));
+        // Google's sign-in page is colored to match Butterfly instead of its own dark card.
+        let cfg = load_cfg();
+        let theme = text(&cfg, "theme", "");
+        let dark = theme == "dark" || (theme != "light" && POPUP.with(|p| p.borrow().as_ref().is_some_and(|x| x.window.theme() == tao::window::Theme::Dark)));
+        script.push_str(&google_skin(&cfg, dark));
         if !private() && text(&load_cfg(), "savepw", "on") == "on" {
             script.push_str(passwords::CAPTURE);
         }

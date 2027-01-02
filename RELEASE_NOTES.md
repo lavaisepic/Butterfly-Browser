@@ -31,6 +31,11 @@ The update fix and fingerprinting protection release.
 - It clears the download quarantine and signs the new app, so macOS does not block it.
 - If Butterfly runs from a read-only copy in Downloads, it now says to move Butterfly.app to Applications instead of doing nothing.
 
+**Sign-in popup uses Butterfly design (Windows)**
+- Microsoft Edge's own FedCM account picker is turned off, so Google sign-in opens Butterfly's own **Butterfly sign in** window instead of the Edge-style picker.
+- Google's sign-in page is recolored to Butterfly's look: Butterfly background, cards, corners, font, accent colour and scrollbar.
+- Follows your Butterfly theme (light, dark or same as system) and accent colour.
+
 **Labels fixed on macOS and Linux**
 - The theme choice in the welcome page and the language choice in Settings now say **Same as system** instead of "Same as Windows".
 
